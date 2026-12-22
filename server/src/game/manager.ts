@@ -4,7 +4,7 @@ import type { WebSocket } from 'ws';
 import type { DB } from '../db.js';
 import type { Places } from '../geo/places.js';
 import type { MediaRow } from '../media/types.js';
-import { drawDeck, drawReplacement } from './deck.js';
+import { drawDeck, drawReplacement, ELIGIBLE_SQL } from './deck.js';
 import { saveGameScore } from './scores.js';
 import { parseTakenYear, scoreRound } from './scoring.js';
 import {
@@ -25,6 +25,7 @@ import {
 
 const DEFAULT_DISCONNECT_TTL_MS = 5 * 60_000;
 const DEFAULT_EMPTY_ROOM_TTL_MS = 5 * 60_000;
+const HEARTBEAT_MS = 20_000;
 const MIN_YEAR = 1900;
 const MAX_YEAR = 2100;
 
@@ -140,6 +141,16 @@ export class GameManager {
   }
 
   attachSocket(ws: WebSocket): void {
+    // A sleeping phone leaves a half-open socket that would block the reveal: drop it.
+    let alive = true;
+    ws.on('pong', () => {
+      alive = true;
+    });
+    const heartbeat = setInterval(() => {
+      if (!alive) return ws.terminate();
+      alive = false;
+      ws.ping();
+    }, HEARTBEAT_MS).unref();
     ws.on('message', (data) => {
       try {
         const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
@@ -150,6 +161,7 @@ export class GameManager {
       }
     });
     ws.on('close', () => {
+      clearInterval(heartbeat);
       try {
         this.handleDisconnect(ws);
       } catch (err) {
@@ -213,6 +225,11 @@ export class GameManager {
       return;
     }
 
+    if (type === 'ping') {
+      this.send(ws, { type: 'pong' });
+      return;
+    }
+
     if (type === 'watch') {
       this.multiWatchers.add(ws);
       this.send(ws, this.buildRoomState(this.multiRoom));
@@ -258,7 +275,7 @@ export class GameManager {
         this.handleResetLobby(ws, room, player);
         break;
       case 'leave':
-        this.removePlayer(room, player, true);
+        this.removePlayer(room, player);
         break;
       default:
         this.sendError(ws, 'UNKNOWN_TYPE', `type de message inconnu: ${type}`);
@@ -289,7 +306,7 @@ export class GameManager {
       const slot = targetRoom?.players.find((p) => p.token === token);
       if (targetRoom && slot) {
         if (existing && existing.player !== slot) {
-          this.removePlayer(existing.room, existing.player, false);
+          this.removePlayer(existing.room, existing.player);
         }
         clearTimeout(slot.disconnectTimer);
         slot.disconnectTimer = undefined;
@@ -346,7 +363,7 @@ export class GameManager {
     }
 
     if (existing) {
-      this.removePlayer(existing.room, existing.player, false);
+      this.removePlayer(existing.room, existing.player);
     }
 
     let room: GameRoom;
@@ -674,7 +691,7 @@ export class GameManager {
       (p) => p.connected && !p.waitingNextRound && !room.roundExcluded.has(p.id),
     );
     const target = activeConnected.find((p) => p.id === targetId);
-    if (!target || room.roundGuesses.has(target.id)) {
+    if (!target || target.id === player.id || room.roundGuesses.has(target.id)) {
       this.sendError(ws, 'INVALID_TARGET', 'joueur introuvable ou déjà validé');
       return;
     }
@@ -749,22 +766,14 @@ export class GameManager {
     this.checkProgression(room);
   }
 
-  private removePlayer(room: GameRoom, player: PlayerSlot, closeSocket: boolean): void {
+  /** Frees the slot; the socket stays open so the client can watch or join again. */
+  private removePlayer(room: GameRoom, player: PlayerSlot): void {
     clearTimeout(player.disconnectTimer);
     player.disconnectTimer = undefined;
     const ws = player.ws;
     player.ws = null;
     player.connected = false;
-    if (ws) {
-      this.socketIndex.delete(ws);
-      if (closeSocket) {
-        try {
-          ws.close();
-        } catch {
-          // ignore close errors
-        }
-      }
-    }
+    if (ws) this.socketIndex.delete(ws);
 
     const idx = room.players.indexOf(player);
     if (idx !== -1) room.players.splice(idx, 1);
@@ -935,6 +944,7 @@ export class GameManager {
       round: room.roundIndex + 1,
       totalRounds: room.deck.length,
       mode: room.settings.mode,
+      kind: media.kind,
       mediaUrl: `/api/game/media/${room.roundToken}`,
       answer,
       results,
@@ -1082,24 +1092,15 @@ export class GameManager {
   }
 
   private getYearRange(): YearRange {
-    const currentYear = new Date().getFullYear();
-    let min = Math.min(2004, currentYear);
-    let max = currentYear;
     const rows = this.db
-      .prepare(
-        `SELECT DISTINCT substr(taken_at, 1, 4) AS yr
-         FROM media
-         WHERE status = 'ready' AND game_eligible = 1 AND taken_at IS NOT NULL`,
-      )
-      .all() as Array<{ yr: string | null }>;
-    for (const r of rows) {
-      const y = parseTakenYear(r.yr);
-      if (y !== null) {
-        if (y < min) min = y;
-        if (y > max) max = y;
-      }
+      .prepare(`SELECT DISTINCT substr(taken_at, 1, 4) AS yr FROM media WHERE ${ELIGIBLE_SQL}`)
+      .all() as Array<{ yr: string }>;
+    const years = rows.map((r) => parseTakenYear(r.yr)).filter((y) => y !== null);
+    if (years.length === 0) {
+      const now = new Date().getFullYear();
+      return { min: now, max: now };
     }
-    return { min, max };
+    return { min: Math.min(...years), max: Math.max(...years) };
   }
 
   private buildRoomState(room: GameRoom): Extract<ServerMessage, { type: 'room_state' }> {

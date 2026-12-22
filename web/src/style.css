@@ -738,7 +738,9 @@ body.placing-mode .switcher {
 /* ------------------------------------------------------------------ M8: login */
 
 body.locked .ui,
-body.locked .viewer {
+body.locked .viewer,
+body.locked #globe-overlay,
+body.locked #arc-svg {
   display: none;
 }
 .login {
@@ -881,15 +883,23 @@ html.reduce-motion .viewer-stage.loading::before {
 }
 .map-pin.target-pin {
   z-index: 6;
+}
+/* sprite last, so its tip is the bottom edge: that is what sits on the coordinate */
+.map-pin.target-pin,
+.map-pin.player-pin {
   flex-direction: column-reverse;
 }
 .map-pin.target-pin .pin-tag,
-.map-pin.tag-top .pin-tag {
-  margin-top: 0;
-  margin-bottom: 2px;
+.map-pin.player-pin .pin-tag {
+  margin: 0 0 2px;
 }
-.map-pin.tag-top {
-  flex-direction: column-reverse;
+/* name below: shift by the 24px sprite, not by the whole pin, to keep the tip put */
+.map-pin.player-pin.tag-low {
+  flex-direction: column;
+  transform: translate(-50%, -24px);
+}
+.map-pin.player-pin.tag-low .pin-tag {
+  margin: 2px 0 0;
 }
 .map-pin.target-pin .pin-tag {
   border-color: var(--c-starWarm);
@@ -1093,6 +1103,10 @@ html.reduce-motion .viewer-stage.loading::before {
 }
 .lobby-sheet .lobby-dynamic {
   gap: 8px;
+}
+/* refilled on every update; their children join the column's own gap */
+.lobby-slot {
+  display: contents;
 }
 
 .seg-row {
@@ -1469,13 +1483,6 @@ html.reduce-motion .viewer-stage.loading::before {
 }
 .dock-dot.ready {
   border-color: var(--c-starBright);
-}
-.dock-dot.waiting-action {
-  width: 14px;
-  height: 14px;
-  outline: 2px dashed var(--c-starWarm);
-  outline-offset: 1px;
-  cursor: pointer;
 }
 .dock-actions {
   display: flex;

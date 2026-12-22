@@ -14,6 +14,8 @@ import {
 const SESSION_KEY = 'photo-planet:game-session';
 const PREF_KEY = 'photo-planet:game-prefs';
 const TOKEN_TTL_MS = 4 * 3600_000;
+const HEARTBEAT_MS = 10_000;
+const WAKE_TIMEOUT_MS = 3000;
 
 interface SavedSession {
   playerToken: string;
@@ -108,11 +110,16 @@ export class GameClient {
   private connectPromise: Promise<void> | null = null;
   private pendingSoloStart: GameSettings | null = null;
   private reconnectTimer: number | undefined;
-  private intentionalClose = false;
+  private heartbeatTimer: number | undefined;
+  private awaitingPong = false;
+  /** True once a connection was asked for: from then on, a lost socket is reopened. */
+  private wanted = false;
   private listeners = new Set<Listener>();
 
   onError: ((code: string, message: string) => void) | null = null;
   onUnauthorized: (() => void) | null = null;
+  /** The server no longer knows our player (slept too long, restart): we are back to watching. */
+  onSessionLost: (() => void) | null = null;
 
   snap: GameClientSnapshot = {
     connected: false,
@@ -138,7 +145,7 @@ export class GameClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
     if (this.connectPromise) return this.connectPromise;
 
-    this.intentionalClose = false;
+    this.wanted = true;
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/api/game/ws`);
@@ -148,12 +155,20 @@ export class GameClient {
       ws.addEventListener('open', () => {
         opened = true;
         this.connectPromise = null;
+        this.awaitingPong = false;
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = window.setInterval(() => {
+          if (this.awaitingPong) this.drop();
+          else this.ping();
+        }, HEARTBEAT_MS);
         this.snap = { ...this.snap, connected: true };
         this.emit();
         resolve();
       });
 
       ws.addEventListener('message', (ev) => {
+        if (this.ws !== ws) return;
+        this.awaitingPong = false;
         try {
           const msg = JSON.parse(String(ev.data)) as ServerMessage;
           this.handleMessage(msg);
@@ -170,13 +185,7 @@ export class GameClient {
           void this.checkAuthAndReject(reject);
           return;
         }
-        if (wasCurrent) {
-          this.snap = { ...this.snap, connected: false };
-          this.emit();
-          if (!this.intentionalClose) {
-            this.scheduleReconnect();
-          }
-        }
+        if (wasCurrent) this.onSocketLost();
       });
 
       ws.addEventListener('error', () => {
@@ -201,43 +210,99 @@ export class GameClient {
     reject(new Error('Connexion au jeu impossible'));
   }
 
-  private scheduleReconnect(): void {
-    clearTimeout(this.reconnectTimer);
-    const saved = loadSession();
-    if (!saved && !this.snap.joined) return;
-    this.reconnectTimer = window.setTimeout(async () => {
-      try {
-        await this.ensureConnected();
-        const session = loadSession();
-        if (session) {
-          this.send({
-            type: 'join',
-            room: session.roomType,
-            roomId: session.roomId,
-            playerToken: session.playerToken,
-          });
-        } else {
-          this.send({ type: 'watch' });
-        }
-      } catch {
-        if (!this.intentionalClose) this.scheduleReconnect();
-      }
-    }, 1500);
+  private onSocketLost(): void {
+    clearInterval(this.heartbeatTimer);
+    this.snap = { ...this.snap, connected: false };
+    this.emit();
+    if (this.wanted) this.scheduleReconnect();
   }
 
-  async openLobby(): Promise<void> {
-    await this.ensureConnected();
+  private ping(): void {
+    this.awaitingPong = true;
+    this.send({ type: 'ping' });
+  }
+
+  /** Give up on a silent socket: its close event may take minutes, so don't wait for it. */
+  private drop(): void {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null;
+    ws.close();
+    this.onSocketLost();
+  }
+
+  /** The page is visible again: check the socket now instead of waiting for the next beat. */
+  wake(): void {
+    if (!this.wanted) return;
+    const ws = this.ws;
+    if (ws?.readyState !== WebSocket.OPEN) {
+      void this.reconnect();
+      return;
+    }
+    this.ping();
+    window.setTimeout(() => {
+      if (this.ws === ws && this.awaitingPong) this.drop();
+    }, WAKE_TIMEOUT_MS);
+  }
+
+  private scheduleReconnect(): void {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = window.setTimeout(() => void this.reconnect(), 1500);
+  }
+
+  private async reconnect(): Promise<void> {
+    clearTimeout(this.reconnectTimer);
+    try {
+      await this.ensureConnected();
+    } catch {
+      if (this.wanted) this.scheduleReconnect();
+      return;
+    }
+    this.resync();
+  }
+
+  /** Tell the server who we are on a (possibly new) socket: rejoin, else watch. */
+  private resync(): void {
     const session = loadSession();
-    if (session && !this.snap.joined) {
+    if (session) {
       this.send({
         type: 'join',
         room: session.roomType,
         roomId: session.roomId,
         playerToken: session.playerToken,
       });
-    } else if (!this.snap.joined) {
+    } else if (this.snap.joined) {
+      this.loseSession();
+    } else {
       this.send({ type: 'watch' });
     }
+  }
+
+  private loseSession(): void {
+    this.clearMembership();
+    this.send({ type: 'watch' });
+    this.onSessionLost?.();
+  }
+
+  private clearMembership(): void {
+    this.pendingSoloStart = null;
+    clearGameSession();
+    this.snap = {
+      ...this.snap,
+      joined: false,
+      playerId: null,
+      roomType: null,
+      roomState: null,
+      roundStart: null,
+      roundReveal: null,
+      gameOver: null,
+    };
+    this.emit();
+  }
+
+  async openLobby(): Promise<void> {
+    await this.ensureConnected();
+    this.resync();
   }
 
   async watchMulti(): Promise<void> {
@@ -271,8 +336,8 @@ export class GameClient {
     this.send({ type: 'start_game', ...settings });
   }
 
-  submitGuess(lat: number | null, lon: number | null, year: number): void {
-    this.send({ type: 'submit_guess', lat, lon, year });
+  submitGuess(lat: number | null, lon: number | null, year: number): boolean {
+    return this.send({ type: 'submit_guess', lat, lon, year });
   }
 
   voteSkip(vote = true): void {
@@ -283,8 +348,8 @@ export class GameClient {
     this.send({ type: 'continue_without', playerId });
   }
 
-  ready(): void {
-    this.send({ type: 'ready' });
+  ready(): boolean {
+    return this.send({ type: 'ready' });
   }
 
   playAgain(): void {
@@ -292,26 +357,14 @@ export class GameClient {
   }
 
   leave(): void {
-    this.pendingSoloStart = null;
-    clearGameSession();
-    if (this.snap.joined && this.ws?.readyState === WebSocket.OPEN) {
-      this.send({ type: 'leave' });
-    }
-    this.snap = {
-      ...this.snap,
-      joined: false,
-      playerId: null,
-      roomType: null,
-      roundStart: null,
-      roundReveal: null,
-      gameOver: null,
-    };
-    this.emit();
+    if (this.snap.joined) this.send({ type: 'leave' });
+    this.clearMembership();
   }
 
   disconnect(): void {
-    this.intentionalClose = true;
+    this.wanted = false;
     clearTimeout(this.reconnectTimer);
+    clearInterval(this.heartbeatTimer);
     this.ws?.close();
     this.ws = null;
     this.snap = {
@@ -327,10 +380,10 @@ export class GameClient {
     this.emit();
   }
 
-  private send(msg: Record<string, unknown>): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-    }
+  private send(msg: Record<string, unknown>): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(msg));
+    return true;
   }
 
   private handleMessage(msg: ServerMessage): void {
@@ -419,10 +472,10 @@ export class GameClient {
         break;
       }
       case 'error': {
-        if (!this.snap.joined && (msg.code === 'INVALID_NAME' || msg.code === 'NOT_JOINED')) {
-          // Stale reconnect token: clear and fall back to watching multi lobby.
-          clearGameSession();
-          this.send({ type: 'watch' });
+        if (msg.code === 'INVALID_NAME' || msg.code === 'NOT_JOINED') {
+          // The server does not know our token any more (or never knew us).
+          if (this.snap.joined || loadSession()) this.loseSession();
+          else this.send({ type: 'watch' });
           break;
         }
         this.pendingSoloStart = null;

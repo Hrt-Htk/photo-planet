@@ -126,18 +126,25 @@ export class GlobeOverlay {
       tag.textContent = p.name;
       el.append(pinSvg(p.color, false, 4), tag);
 
-      const bottomTagBox: Box = { x1: sx - 36, y1: sy + 2, x2: sx + 36, y2: sy + 20 };
-      if (occupied.some((b) => overlaps(bottomTagBox, b))) {
-        el.classList.add('tag-top');
-        reservePin(sx, sy - 20, 76, 42);
+      // the tag sits above the pin; below it when something is already there
+      const tagBox: Box = { x1: sx - 36, y1: sy - 44, x2: sx + 36, y2: sy - 24 };
+      if (occupied.some((b) => overlaps(tagBox, b))) {
+        el.classList.add('tag-low');
+        reservePin(sx, sy + 14, 76, 38);
       } else {
-        reservePin(sx, sy, 76, 40);
+        reservePin(sx, sy, 76, 42);
       }
       this.pinLayer.append(el);
     };
 
     if (state.guessPin) {
       addPlayerPin(state.guessPin);
+    }
+
+    // reserved first, so a spot-on guess puts its name below instead of under the answer
+    if (state.revealTarget) {
+      const tp = project(view, state.revealTarget.lat, state.revealTarget.lon);
+      if (tp.z > 0.05) reservePin(tp.x * cssPx, tp.y * cssPx - 16, 92, 66);
     }
 
     if (state.revealTarget) {
@@ -212,7 +219,6 @@ export class GlobeOverlay {
         tag.textContent = target.label;
         el.append(pinSvg('#ffd69a', true, 4), tag);
         this.pinLayer.append(el);
-        reservePin(sx, sy - 16, 92, 66);
       }
     }
 

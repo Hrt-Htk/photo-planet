@@ -34,6 +34,8 @@ export interface GameUiCallbacks {
 }
 
 const CONFIRM_ARM_MS = 3500;
+/** Without a start time iOS shows a blank box instead of the first frame. */
+const videoSrc = (url: string): string => `${url}#t=0.001`;
 
 export class GameUI {
   readonly hudTop: HTMLElement;
@@ -68,21 +70,23 @@ export class GameUI {
   private continueTargetId: string | null = null;
   private phonePhotoOpen = true;
   private muted = true;
-  private submittedLocal = false;
 
   // Reveal / Leaderboard / Lightbox state
   private activeRevealKey: string | null = null;
   private phoneRevealExpanded = false;
-  private readySent = false;
   private historyScores: GameScore[] = [];
   private historyLoadedKey: string | null = null;
   private lightbox: { kind: 'photo' | 'video'; src: string; caption: string } | null = null;
+  private lightboxShown: GameUI['lightbox'] = null;
   private switchLeaveArmed = false;
   private switchLeaveTimer: number | undefined;
 
   // Persistent interactive elements we avoid recreating mid-interaction
   private lobbyNameInput: HTMLInputElement | null = null;
-  private lobbyDynamicEl: HTMLElement | null = null;
+  private lobbyTopEl: HTMLElement | null = null;
+  private lobbyBottomEl: HTMLElement | null = null;
+  private videoEl: HTMLVideoElement | null = null;
+  private revealThumb: HTMLElement | null = null;
   private guessMediaKey: string | null = null;
   private guessMediaBox: HTMLElement | null = null;
   private guessHeadSlot: HTMLElement | null = null;
@@ -155,6 +159,11 @@ export class GameUI {
 
     this.client.subscribe((snap) => this.onClientUpdate(snap));
     this.client.onError = (_code, msg) => this.toast.show(msg, undefined, 3500);
+    this.client.onSessionLost = () => {
+      if (this.screen === 'welcome' || this.screen === 'explorer') return;
+      this.setScreen('lobby');
+      this.toast.show('Session expirée : rejoignez à nouveau', undefined, 3500);
+    };
     motion.onChange(() => this.syncHeader());
     addEventListener('resize', () => {
       if (this.screen !== 'explorer' && this.screen !== 'welcome') this.render();
@@ -256,6 +265,17 @@ export class GameUI {
       return;
     }
     this.setScreen('lobby');
+    await this.connectLobby();
+  }
+
+  /** After logging in again: reopen the socket and lay the screen out anew (it was hidden). */
+  async resume(): Promise<void> {
+    if (this.screen === 'welcome' || this.screen === 'explorer') return;
+    this.render();
+    await this.connectLobby();
+  }
+
+  private async connectLobby(): Promise<void> {
     try {
       await this.client.openLobby();
       this.onClientUpdate(this.client.snap);
@@ -296,7 +316,11 @@ export class GameUI {
     if (prev !== next) {
       this.toast.hide();
       this.lobbyNameInput = null;
-      this.lobbyDynamicEl = null;
+      this.lobbyTopEl = null;
+      this.lobbyBottomEl = null;
+      this.videoEl = null;
+      this.revealThumb = null;
+      this.lightbox = null;
       this.guessMediaKey = null;
       this.guessMediaBox = null;
       this.guessHeadSlot = null;
@@ -368,15 +392,14 @@ export class GameUI {
     this.disarmConfirm();
     this.continueTargetId = null;
     this.phonePhotoOpen = rs.mode === 'geo_time';
-    this.submittedLocal = false;
-    this.readySent = false;
+    this.muted = true;
+    this.videoEl = null;
     this.lightbox = null;
   }
 
   private onEnterReveal(rev: RoundRevealMessage): void {
     this.activeRevealKey = `${rev.round}:${rev.mediaUrl}`;
     this.phoneRevealExpanded = false;
-    this.readySent = false;
     this.continueTargetId = null;
     this.lightbox = null;
     this.fitRevealBounds(rev);
@@ -486,7 +509,7 @@ export class GameUI {
   }
 
   private isLockedIn(): boolean {
-    return this.submittedLocal || Boolean(this.getMe()?.submitted);
+    return Boolean(this.getMe()?.submitted);
   }
 
   getOverlayState(): OverlayState {
@@ -621,6 +644,7 @@ export class GameUI {
     } else if (this.screen === 'leaderboard') {
       this.renderLeaderboard();
     }
+    this.syncRoundVideo();
     this.renderLightbox();
     requestAnimationFrame(() => this.cb.onScreenChange(this.screen));
   }
@@ -679,7 +703,7 @@ export class GameUI {
       this.lobbyMode = snap.roomType;
     }
 
-    if (!this.lobbyNameInput || !this.lobbyDynamicEl || !this.root.querySelector(this.isPhone ? '.lobby-sheet' : '.side-panel')) {
+    if (!this.lobbyNameInput || !this.lobbyTopEl || !this.root.querySelector(this.isPhone ? '.lobby-sheet' : '.side-panel')) {
       this.lobbyNameInput = h('input.px-input', {
         id: 'lob-name',
         type: 'text',
@@ -698,17 +722,20 @@ export class GameUI {
         }
       });
 
-      this.lobbyDynamicEl = h('div.lobby-dynamic');
+      // The input is never moved after this (that would close the phone keyboard):
+      // updates only refill the slots around it.
+      this.lobbyTopEl = h('div.lobby-slot');
+      this.lobbyBottomEl = h('div.lobby-slot');
+      const nameBlock = h('div', {}, h('div.sec-title', {}, 'Votre prénom'), this.lobbyNameInput);
       const shellClass = this.isPhone ? 'section.lobby-sheet' : 'aside.side-panel';
       const shell = h(
         shellClass,
         { 'aria-label': 'Salon de jeu' },
-        this.lobbyDynamicEl,
+        h('div.lobby-dynamic', {}, this.lobbyTopEl, nameBlock, this.lobbyBottomEl),
       );
       this.root.replaceChildren(shell);
     }
 
-    const dyn = this.lobbyDynamicEl!;
     const room = snap.roomState;
     const isJoinedMulti = snap.joined && snap.roomType === 'multi';
     const isHost = isJoinedMulti ? room?.hostId === snap.playerId : true;
@@ -757,8 +784,6 @@ export class GameUI {
         'Multijoueur en direct',
       ),
     );
-
-    const nameBlock = h('div', {}, h('div.sec-title', {}, 'Votre prénom'), this.lobbyNameInput!);
 
     const colorGrid = h(
       'div.color-grid',
@@ -960,7 +985,8 @@ export class GameUI {
       );
     }
 
-    dyn.replaceChildren(segRow, nameBlock, colorBlock, playersBlock, settingsBlock, ...actions);
+    this.lobbyTopEl!.replaceChildren(segRow);
+    this.lobbyBottomEl!.replaceChildren(colorBlock, playersBlock, settingsBlock, ...actions);
   }
 
   private handleLobbyPrimaryAction(): void {
@@ -979,23 +1005,29 @@ export class GameUI {
 
   // ------------------------------------------------------------------ 3. Guessing
 
-  private ensureGuessMediaBox(rs: RoundStartMessage): HTMLElement {
-    const key = `${rs.mediaUrl}:${rs.kind}:${this.muted}`;
-    if (this.guessMediaBox && this.guessMediaKey === key) return this.guessMediaBox;
-
-    // Preserve video element across mute toggles if URL hasn't changed
-    if (this.guessMediaBox && this.guessMediaKey?.startsWith(`${rs.mediaUrl}:video:`)) {
-      const vid = this.guessMediaBox.querySelector('video');
-      const badge = this.guessMediaBox.querySelector('#btn-mute-video');
-      if (vid && badge) {
-        vid.muted = this.muted;
-        badge.replaceChildren(icon('play'), ` Vidéo · ${this.muted ? 'Muet' : 'Son'}`);
-        this.guessMediaKey = key;
-        return this.guessMediaBox;
-      }
+  /** The round's one video element: moved between the photo box and the phone thumbnail. */
+  private roundVideo(url: string): HTMLVideoElement {
+    const src = videoSrc(url);
+    if (this.videoEl?.getAttribute('src') !== src) {
+      this.videoEl = h('video', { src, autoplay: true, loop: true, playsinline: true });
+      this.videoEl.muted = this.muted;
     }
+    return this.videoEl;
+  }
 
-    this.guessMediaKey = key;
+  /** Apply the sound setting to the video wherever it now sits, and keep it playing. */
+  private syncRoundVideo(): void {
+    const video = this.videoEl;
+    if (!video?.isConnected) return;
+    video.muted = video.closest('.corner-thumb') !== null || this.muted;
+    // A refused autoplay is no error: the first frame stays and a tap opens the video.
+    void video.play().catch(() => {});
+  }
+
+  private ensureGuessMediaBox(rs: RoundStartMessage): HTMLElement {
+    if (this.guessMediaBox && this.guessMediaKey === rs.mediaUrl) return this.guessMediaBox;
+
+    this.guessMediaKey = rs.mediaUrl;
     const box = h('div.photo-box', {
       id: 'open-lightbox',
       onclick: (e: Event) => {
@@ -1005,14 +1037,7 @@ export class GameUI {
       },
     });
     if (rs.kind === 'video') {
-      const vid = h('video', {
-        src: rs.mediaUrl,
-        autoplay: true,
-        loop: true,
-        playsinline: true,
-        muted: this.muted,
-      });
-      vid.muted = this.muted;
+      const label = () => ` Vidéo · ${this.muted ? 'Muet' : 'Son'}`;
       const badge = h(
         'button.video-badge',
         {
@@ -1021,15 +1046,15 @@ export class GameUI {
           onclick: (e: Event) => {
             e.stopPropagation();
             this.muted = !this.muted;
-            vid.muted = this.muted;
-            badge.replaceChildren(icon('play'), ` Vidéo · ${this.muted ? 'Muet' : 'Son'}`);
+            this.syncRoundVideo();
+            badge.replaceChildren(icon('play'), label());
             this.toast.show(this.muted ? 'Son coupé' : 'Son activé', undefined, 1600);
           },
         },
         icon('play'),
-        ` Vidéo · ${this.muted ? 'Muet' : 'Son'}`,
+        label(),
       );
-      box.append(vid, badge);
+      box.append(badge);
     } else {
       box.append(h('img', { src: rs.mediaUrl, alt: 'Photo à deviner' }));
     }
@@ -1043,12 +1068,8 @@ export class GameUI {
     const max = room.yearRange.max;
     this.guessYear = clamp(this.guessYear, min, max);
     const span = max - min;
-    const ticks = [
-      min,
-      min + Math.round(span / 3),
-      min + Math.round((2 * span) / 3),
-      max,
-    ];
+    // a short library gives fewer distinct years than four ticks
+    const ticks = [...new Set([min, min + Math.round(span / 3), min + Math.round((2 * span) / 3), max])];
 
     if (!this.yearSliderEl || Number(this.yearSliderEl.min) !== min || Number(this.yearSliderEl.max) !== max) {
       this.yearSliderEl = h('input.px-range', {
@@ -1127,9 +1148,44 @@ export class GameUI {
     const activeConnected = room.players.filter((p) => p.connected && !p.waitingNextRound && !p.excluded);
     const submittedCount = activeConnected.filter((p) => p.submitted).length;
     const waitingPlayers = activeConnected.filter((p) => !p.submitted);
-    const canContinueWithout = isHost && activeConnected.length >= 2 && waitingPlayers.length === 1;
+    const canContinueWithout =
+      isHost && activeConnected.length >= 2 && waitingPlayers.length === 1 && waitingPlayers[0]!.id !== snap.playerId;
     const continueTarget = canContinueWithout && this.continueTargetId === waitingPlayers[0]!.id
       ? waitingPlayers[0]!
+      : null;
+    const continueBanner = continueTarget
+      ? h(
+          'div.continue-bar',
+          {},
+          h('span', {}, `${continueTarget.name} bloque la manche :`),
+          h(
+            'div.continue-actions',
+            {},
+            h(
+              'button.px-btn.sm.primary',
+              {
+                id: 'btn-continue-without',
+                type: 'button',
+                onclick: () => {
+                  this.client.continueWithout(continueTarget.id);
+                  this.continueTargetId = null;
+                },
+              },
+              'Continuer sans lui/elle',
+            ),
+            h(
+              'button.px-btn.sm',
+              {
+                type: 'button',
+                onclick: () => {
+                  this.continueTargetId = null;
+                  this.render();
+                },
+              },
+              'Annuler',
+            ),
+          ),
+        )
       : null;
 
     const skipCount = activeConnected.filter((p) => p.votedSkip).length;
@@ -1183,15 +1239,14 @@ export class GameUI {
           }
           clearTimeout(this.confirmTimer);
           this.confirmArmed = false;
-          this.submittedLocal = true;
-          this.client.submitGuess(
+          // Locked only once the server says so (player_submitted): a lost frame can be resent.
+          const sent = this.client.submitGuess(
             rs.mode === 'geo_time' ? this.guessLat : null,
             rs.mode === 'geo_time' ? this.guessLon : null,
             this.guessYear,
           );
-          if (room.roomType === 'multi') {
-            this.toast.show('Réponse confirmée et verrouillée !', undefined, 2000);
-          }
+          if (!sent) this.toast.show('Connexion perdue, réessayez', undefined, 3000);
+          else if (room.roomType === 'multi') this.toast.show('Réponse confirmée et verrouillée !', undefined, 2000);
           this.render();
         },
       },
@@ -1199,6 +1254,9 @@ export class GameUI {
     );
 
     const mediaBox = this.ensureGuessMediaBox(rs);
+    const video = rs.kind === 'video' ? this.roundVideo(rs.mediaUrl) : null;
+    const videoInThumb = this.isPhone && !this.phonePhotoOpen && rs.mode === 'geo_time';
+    if (video && !videoInThumb && video.parentElement !== mediaBox) mediaBox.prepend(video);
     const yearBox = this.buildYearBox(room, this.isPhone, locked || isSpectating);
 
     if (!this.isPhone) {
@@ -1273,41 +1331,6 @@ export class GameUI {
           }),
       );
 
-      const continueBanner = continueTarget
-        ? h(
-            'div.continue-bar',
-            {},
-            h('span', {}, `${continueTarget.name} bloque la manche :`),
-            h(
-              'div.continue-actions',
-              {},
-              h(
-                'button.px-btn.sm.primary',
-                {
-                  id: 'btn-continue-without',
-                  type: 'button',
-                  onclick: () => {
-                    this.client.continueWithout(continueTarget.id);
-                    this.continueTargetId = null;
-                  },
-                },
-                'Continuer sans lui/elle',
-              ),
-              h(
-                'button.px-btn.sm',
-                {
-                  type: 'button',
-                  onclick: () => {
-                    this.continueTargetId = null;
-                    this.render();
-                  },
-                },
-                'Annuler',
-              ),
-            ),
-          )
-        : null;
-
       this.guessDynamicEl!.replaceChildren(
         h('div.pin-hint', {}, hintText),
         yearBox,
@@ -1347,10 +1370,7 @@ export class GameUI {
 
     let cornerThumb: HTMLElement | null = null;
     if (rs.mode === 'geo_time') {
-      const thumbEl =
-        rs.kind === 'video'
-          ? h('video', { src: rs.mediaUrl, autoplay: true, loop: true, playsinline: true, muted: true })
-          : h('img', { src: rs.mediaUrl, alt: 'Miniature' });
+      const thumbEl = video ?? h('img', { src: rs.mediaUrl, alt: 'Miniature' });
       cornerThumb = h(
         'button.corner-thumb',
         {
@@ -1378,26 +1398,12 @@ export class GameUI {
         ? h(
             'div.dock-dots',
             { 'aria-label': `${submittedCount} joueurs sur ${activeConnected.length} prêts` },
-            ...activeConnected.map((p) => {
-              const canAct = canContinueWithout && p.id === waitingPlayers[0]!.id;
-              const style = `background:${p.submitted ? p.color : 'transparent'};border-color:${p.color}`;
-              if (canAct) {
-                return h('button.dock-dot.waiting-action', {
-                  type: 'button',
-                  title: `Continuer sans ${p.name}`,
-                  'aria-label': `Continuer sans ${p.name}`,
-                  style,
-                  onclick: () => {
-                    this.continueTargetId = this.continueTargetId === p.id ? null : p.id;
-                    this.render();
-                  },
-                });
-              }
-              return h('span.dock-dot' + (p.submitted ? '.ready' : ''), {
+            ...activeConnected.map((p) =>
+              h('span.dock-dot' + (p.submitted ? '.ready' : ''), {
                 title: `${p.name}: ${p.submitted ? 'Validé' : 'En cours'}`,
-                style,
-              });
-            }),
+                style: `background:${p.submitted ? p.color : 'transparent'};border-color:${p.color}`,
+              }),
+            ),
           )
         : h(
             'span',
@@ -1405,32 +1411,29 @@ export class GameUI {
             rs.mode === 'geo_time' ? (hasPin ? 'Épingle placée' : 'Touchez la carte') : 'Année seulement',
           );
 
-    const continueDockBar = continueTarget
-      ? h(
-          'div.continue-bar',
-          {},
-          h('span', {}, `${continueTarget.name} :`),
-          h(
-            'button.px-btn.sm.primary',
+    const continueControl =
+      continueBanner ??
+      (canContinueWithout
+        ? h(
+            'button.px-btn.sm.block',
             {
-              id: 'btn-continue-without',
+              id: 'btn-continue-ask',
               type: 'button',
               onclick: () => {
-                this.client.continueWithout(continueTarget.id);
-                this.continueTargetId = null;
+                this.continueTargetId = waitingPlayers[0]!.id;
+                this.render();
               },
             },
-            'Continuer sans lui/elle',
-          ),
-        )
-      : null;
+            `Continuer sans ${waitingPlayers[0]!.name}`,
+          )
+        : null);
 
     const dock = h(
       'div.phone-dock',
       {},
       rs.mode === 'time_only' ? mediaBox : null,
       h('div.dock-top', {}, h('span', { style: 'font-size:11px;color:var(--c-starMid)' }, dockStatus), dockRight),
-      continueDockBar,
+      continueControl,
       yearBox,
       h('div.dock-actions', {}, voteSkipLink, h('div', { style: 'flex:1' }, validateBtn)),
     );
@@ -1451,36 +1454,36 @@ export class GameUI {
     const activeConnected = room.players.filter((p) => p.connected && !p.waitingNextRound && !p.excluded);
     const readyCount = activeConnected.filter((p) => p.ready).length;
     const readyTotal = activeConnected.length;
-    const myReady = this.readySent || Boolean(me?.ready);
+    const myReady = Boolean(me?.ready);
 
     const sorted = [...rev.results].sort((a, b) => b.roundScore - a.roundScore);
     const dateStr = formatTakenDateFr(rev.answer.takenAt);
     const metaParts = [rev.answer.placeName, dateStr, rev.answer.cameraModel].filter(Boolean);
     const titleStr = rev.answer.eventName || rev.answer.placeName || 'Souvenir';
-    const isVideo = snap.roundStart?.kind === 'video';
-
-    const thumbEl = isVideo
-      ? h('video.event-thumb', {
-          id: 'open-lightbox',
+    if (this.revealThumb?.dataset.url !== rev.mediaUrl) {
+      if (rev.kind === 'video') {
+        const vid = h('video.event-thumb', { src: videoSrc(rev.mediaUrl), playsinline: true, preload: 'metadata' });
+        vid.muted = true;
+        this.revealThumb = vid;
+      } else {
+        this.revealThumb = h('img.event-thumb', { src: rev.mediaUrl, alt: titleStr });
+      }
+      this.revealThumb.id = 'open-lightbox';
+      this.revealThumb.dataset.url = rev.mediaUrl;
+      this.revealThumb.addEventListener('click', () => {
+        this.lightbox = {
+          kind: rev.kind,
           src: rev.mediaUrl,
-          muted: true,
-          playsinline: true,
-          preload: 'metadata',
-        })
-      : h('img.event-thumb', { id: 'open-lightbox', src: rev.mediaUrl, alt: titleStr });
-    thumbEl.addEventListener('click', () => {
-      this.lightbox = {
-        kind: isVideo ? 'video' : 'photo',
-        src: rev.mediaUrl,
-        caption: [titleStr, rev.answer.placeName, dateStr].filter(Boolean).join(' · '),
-      };
-      this.renderLightbox();
-    });
+          caption: [titleStr, rev.answer.placeName, dateStr].filter(Boolean).join(' · '),
+        };
+        this.renderLightbox();
+      });
+    }
 
     const banner = h(
       'div.event-banner',
       {},
-      thumbEl,
+      this.revealThumb,
       h('div', {}, h('div.event-name', {}, titleStr), h('div.event-meta', {}, metaParts.join(' · '))),
     );
 
@@ -1542,9 +1545,7 @@ export class GameUI {
         disabled: myReady || isSpectating,
         onclick: () => {
           if (myReady || isSpectating) return;
-          this.readySent = true;
-          this.client.ready();
-          this.render();
+          if (!this.client.ready()) this.toast.show('Connexion perdue, réessayez', undefined, 3000);
         },
       },
       readyBtnLabel,
@@ -1814,6 +1815,8 @@ export class GameUI {
   // ------------------------------------------------------------------ Lightbox
 
   private renderLightbox(): void {
+    if (this.lightbox === this.lightboxShown) return;
+    this.lightboxShown = this.lightbox;
     if (!this.lightbox) {
       this.lightboxHost.replaceChildren();
       return;
@@ -1825,7 +1828,7 @@ export class GameUI {
     };
     const media =
       lb.kind === 'video'
-        ? h('video', { src: lb.src, controls: true, autoplay: true, playsinline: true })
+        ? h('video', { src: videoSrc(lb.src), controls: true, autoplay: true, playsinline: true })
         : h('img', { src: lb.src, alt: 'Photo agrandie' });
 
     const overlay = h(
@@ -1844,5 +1847,7 @@ export class GameUI {
       h('button.px-btn.sm', { id: 'close-lightbox', type: 'button', onclick: close }, icon('close'), ' Fermer'),
     );
     this.lightboxHost.replaceChildren(overlay);
+    // Called from the opening tap, which is what lets iOS play it with sound.
+    if (media instanceof HTMLVideoElement) void media.play().catch(() => {});
   }
 }

@@ -57,6 +57,7 @@ Connect over `/api/game/ws` (Vite proxies `/api` with `ws: true`). On `1006`/aut
 
 | `type` | Fields | Who / When | Notes |
 | --- | --- | --- | --- |
+| `ping` | — | Any client | Answered with `pong`. The web client sends it every 10 s and reconnects if nothing comes back. The server also pings at WebSocket level and drops silent sockets. |
 | `watch` | — | Pre-join client | Subscribes to live `room_state` updates for the shared `multi` room (e.g. to see players and taken colors in the lobby before joining). |
 | `join` | `room?: 'multi' \| 'solo'`, `roomId?: string`, `name?: string`, `color?: string`, `playerToken?: string` | Any client | Pass `playerToken` (stored in `localStorage`, 4h TTL client-side; 5 min server disconnect retention) to reconnect. Otherwise `name` (1..24 chars) + `color` (unique in `multi`). `room: 'solo'` creates an isolated private room. |
 | `update_settings` | `mode?: 'geo_time' \| 'time_only'`, `rounds?: number`, `includeVideos?: boolean` | Host, `lobby` | `rounds` in `1..20` (UI presets: `5`, `8`, `10`). |
@@ -64,10 +65,10 @@ Connect over `/api/game/ws` (Vite proxies `/api` with `ws: true`). On `1006`/aut
 | `submit_guess` | `lat?: number \| null`, `lon?: number \| null`, `year: number` | Active player, `guessing` | Client must confirm before sending. Final: a second `submit_guess` in the same round is rejected (`ALREADY_SUBMITTED`). `lat`/`lon` required in `geo_time`, ignored in `time_only`. |
 | `ready` | — | Connected player, `reveal` | Marks player ready for the next round (or `game_over`). Advances immediately once all connected non-excluded active players are ready. |
 | `vote_skip` | `vote?: boolean` | Active player, `guessing` | Votes (default `true`; pass `false` to retract) for a replacement photo or video at the same round number. When all connected active players have voted, clears partial guesses/votes, invalidates the old `roundToken`, and broadcasts a new `round_start` (solo: one tap). |
-| `continue_without` | `playerId: string` | Host, `guessing` | Available only when every other connected active player has confirmed. Marks the waiting player excluded for this round (scores `0` and does not block reveal or advancing) and rejoins them on the next `round_start`. |
+| `continue_without` | `playerId: string` | Host, `guessing` | Available only when every other connected active player has confirmed; the host cannot target themselves. Marks the waiting player excluded for this round (scores `0` and does not block reveal or advancing) and rejoins them on the next `round_start`. |
 | `play_again` | — | Host, `finished` | Returns room to `lobby`, keeping connected players and session `usedMediaIds`. |
 | `reset_lobby` | — | Host, any phase | Resets room to `lobby` and drops disconnected slots. |
-| `leave` | — | Joined player | Voluntarily leaves room, frees color, transfers host if needed, and triggers auto-reveal/advance checks. |
+| `leave` | — | Joined player | Voluntarily leaves room, frees color, transfers host if needed, and triggers auto-reveal/advance checks. The socket stays open. |
 
 ### Server -> Client Messages
 
@@ -78,9 +79,10 @@ Connect over `/api/game/ws` (Vite proxies `/api` with `ws: true`). On `1006`/aut
 | `round_start` | `{ round, totalRounds, mode, kind, mediaUrl }` | `kind`: `'photo' \| 'video'`. `mediaUrl`: `/api/game/media/<roundToken>`. Contains zero answer/file metadata. |
 | `player_submitted` | `{ playerId }` | Sent when a player locks in a guess (no guess values revealed). |
 | `skip_vote` | `{ playerId, voted }` | Sent when a player votes or retracts a vote for another photo (`vote_skip`). |
-| `round_reveal` | `{ round, totalRounds, mode, mediaUrl, answer, results }` | Sent when all connected active players have submitted. `answer`: `{ lat, lon, year, takenAt, placeName, eventName, cameraModel }`. `results`: `[{ playerId, name, color, guess, distanceKm, yearDiff, placeScore, yearScore, roundScore, totalScore }]`. |
+| `round_reveal` | `{ round, totalRounds, mode, kind, mediaUrl, answer, results }` | Sent when all connected active players have submitted. `answer`: `{ lat, lon, year, takenAt, placeName, eventName, cameraModel }`. `results`: `[{ playerId, name, color, guess, distanceKm, yearDiff, placeScore, yearScore, roundScore, totalScore }]`. |
 | `player_ready` | `{ playerId }` | Sent when a player presses `ready` during `reveal`. |
 | `game_over` | `{ mode, rounds, standings }` | Sent after the final round's reveal when all connected players are ready. `standings`: `[{ rank, playerId, name, color, totalScore, avgDistanceKm, avgYearDiff }]`. |
+| `pong` | — | Reply to `ping`. |
 | `error` | `{ code, message }` | Sent only to the offending client (`INVALID_NAME`, `INVALID_COLOR`, `COLOR_TAKEN`, `NOT_HOST`, `INVALID_PHASE`, `LATE_JOINER`, `ALREADY_SUBMITTED`, `INVALID_GUESS`, `NO_ELIGIBLE_MEDIA`, etc.). |
 
 ## Rules & Scoring

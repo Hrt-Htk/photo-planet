@@ -94,3 +94,24 @@ describe('dragBy and flyTo', () => {
     expect(c.zoom).toBeCloseTo(4, 5);
   });
 });
+
+describe('press on a moving globe', () => {
+  it('counts as stopping it, not as a tap on a spot', () => {
+    const c = new PlanetControl();
+    c.startDrag();
+    expect(c.stoppedMotion).toBe(false);
+
+    c.endDrag(drag(c, -6, 12)); // fling
+    c.startDrag();
+    expect(c.stoppedMotion).toBe(true);
+    c.endDrag(5000);
+
+    c.flyTo(46, 2);
+    c.startDrag();
+    expect(c.stoppedMotion).toBe(true);
+    c.endDrag(6000);
+
+    c.startDrag(); // now at rest
+    expect(c.stoppedMotion).toBe(false);
+  });
+});

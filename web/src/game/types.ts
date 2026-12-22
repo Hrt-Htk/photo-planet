@@ -134,6 +134,7 @@ export type RoundRevealMessage = {
   round: number;
   totalRounds: number;
   mode: GameMode;
+  kind: 'photo' | 'video';
   mediaUrl: string;
   answer: RoundAnswer;
   results: RoundPlayerResult[];
@@ -163,6 +164,7 @@ export type ServerMessage =
   | RoundRevealMessage
   | { type: 'player_ready'; playerId: string }
   | GameOverMessage
+  | { type: 'pong' }
   | { type: 'error'; code: string; message: string };
 
 const MONTHS_SHORT_FR = [

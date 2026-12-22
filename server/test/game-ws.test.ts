@@ -1,10 +1,12 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import exifr from 'exifr';
 import sharp from 'sharp';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { GameManager } from '../src/game/manager.js';
 import { PLAYER_COLORS, type ServerMessage } from '../src/game/types.js';
 import { testApp, type TestApp } from './helpers.js';
 
@@ -421,6 +423,71 @@ describe('game WebSocket and API integration', () => {
     expect(sr1New.mediaUrl).not.toBe(sr1.mediaUrl);
   });
 
+  it('never lets the host continue without themselves', async () => {
+    const { app: application, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 2);
+
+    const host = await connectWs(wsUrl);
+    host.send({ type: 'join', room: 'multi', name: 'Alice', color: PLAYER_COLORS[0] });
+    const j1 = await host.next('joined');
+    const guest = await connectWs(wsUrl);
+    guest.send({ type: 'join', room: 'multi', name: 'Bob', color: PLAYER_COLORS[1] });
+    await guest.next('joined');
+    host.send({ type: 'start_game', mode: 'time_only', rounds: 1, includeVideos: false });
+    await guest.next('round_start');
+
+    guest.send({ type: 'submit_guess', year: 2011 });
+    await host.next('player_submitted');
+    host.send({ type: 'continue_without', playerId: j1.playerId });
+    expect((await host.next('error')).code).toBe('INVALID_TARGET');
+  });
+
+  it('answers ping, keeps the socket open on leave, and reports the library years and the media kind', async () => {
+    const { app: application, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 3); // taken 2010, 2011 and 2012
+
+    const p1 = await connectWs(wsUrl);
+    p1.send({ type: 'ping' });
+    await p1.next('pong');
+
+    p1.send({ type: 'join', room: 'multi', name: 'Alice', color: PLAYER_COLORS[0] });
+    await p1.next('joined');
+    expect((await p1.next('room_state')).yearRange).toEqual({ min: 2010, max: 2012 });
+
+    p1.send({ type: 'start_game', mode: 'time_only', rounds: 1, includeVideos: false });
+    await p1.next('round_start');
+    p1.send({ type: 'submit_guess', year: 2011 });
+    expect((await p1.next('round_reveal')).kind).toBe('photo');
+
+    p1.messages.length = 0;
+    p1.send({ type: 'leave' });
+    p1.send({ type: 'watch' });
+    expect((await p1.next('room_state')).players).toHaveLength(0);
+    expect(p1.ws.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('terminates a socket that stops answering protocol pings', () => {
+    vi.useFakeTimers();
+    try {
+      app = testApp();
+      const manager = new GameManager({ db: app.ctx.db, places: app.ctx.places });
+      const socket = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), terminate: vi.fn() });
+      manager.attachSocket(socket as unknown as WebSocket);
+
+      vi.advanceTimersByTime(20_000);
+      expect(socket.ping).toHaveBeenCalledTimes(1);
+      socket.emit('pong');
+      vi.advanceTimersByTime(20_000);
+      expect(socket.terminate).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(20_000); // the second ping went unanswered
+      expect(socket.terminate).toHaveBeenCalledTimes(1);
+      socket.emit('close');
+      manager.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('allows host continue_without when all other connected players confirmed, scoring 0 and rejoining next round', async () => {
     const { app: application, wsUrl } = await startServer();
     await seedSyntheticNasItems(application, 3);
@@ -453,6 +520,7 @@ describe('game WebSocket and API integration', () => {
 
     // Once Bob confirms too, host can continue without Charlie.
     p2.send({ type: 'submit_guess', lat: 48.85, lon: 2.35, year: 2010 });
+    await p1.next('player_submitted');
     p1.send({ type: 'continue_without', playerId: j3.playerId });
 
     const rev1 = await p1.next('round_reveal');

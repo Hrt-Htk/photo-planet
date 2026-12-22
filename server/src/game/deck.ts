@@ -24,6 +24,17 @@ export interface ReplacementOptions {
   rng?: () => number;
 }
 
+/** What the game may draw at all, before mode and video filters. */
+export const ELIGIBLE_SQL = `
+  status = 'ready'
+  AND game_eligible = 1
+  AND taken_at IS NOT NULL
+  AND (
+    (source_kind = 'nas' AND display_path IS NOT NULL)
+    OR (source_kind = 'upload' AND kind = 'photo')
+  )
+`;
+
 function queryEligibleRows(
   db: DB,
   mode: GameMode,
@@ -37,13 +48,7 @@ function queryEligibleRows(
 
   const sql = `
     SELECT * FROM media
-    WHERE status = 'ready'
-      AND game_eligible = 1
-      AND taken_at IS NOT NULL
-      AND (
-        (source_kind = 'nas' AND display_path IS NOT NULL)
-        OR (source_kind = 'upload' AND kind = 'photo')
-      )
+    WHERE ${ELIGIBLE_SQL}
       ${geoClause}
       ${kindClause}
   `;

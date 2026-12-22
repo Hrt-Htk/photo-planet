@@ -230,6 +230,7 @@ gallery.onDelete = (items) => void removeMany(items);
 
 scene.onTap = (x, y) => {
   if (gameUi.screen === 'guess') {
+    if (scene.control.stoppedMotion) return; // that tap caught a spinning globe
     const spot = unproject(scene.view, x, y);
     if (spot) gameUi.placeGuessPin(spot.lat, spot.lon);
     return;
@@ -479,9 +480,13 @@ async function requireLogin() {
   scene.setOffset(0, 0);
   if (exploring) await store.refresh();
   void gameUi.refreshLobbySummary();
+  void gameUi.resume();
 }
 auth.onUnauthorized = () => void requireLogin();
 gameClient.onUnauthorized = () => void requireLogin();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) gameClient.wake();
+});
 
 function showJoinError(err: unknown) {
   console.error(err);

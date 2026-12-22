@@ -152,6 +152,7 @@ export type ServerMessage =
       round: number;
       totalRounds: number;
       mode: GameMode;
+      kind: 'photo' | 'video';
       mediaUrl: string;
       answer: RoundAnswer;
       results: RoundPlayerResult[];
@@ -165,6 +166,9 @@ export type ServerMessage =
       mode: GameMode;
       rounds: number;
       standings: PlayerStanding[];
+    }
+  | {
+      type: 'pong';
     }
   | {
       type: 'error';
