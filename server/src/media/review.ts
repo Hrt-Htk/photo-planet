@@ -17,7 +17,7 @@ import {
 } from './nas.js';
 
 const PAGE = fileURLToPath(new URL('../../scripts/review.html', import.meta.url));
-const THUMBS_PER_EVENT = 5;
+const DISPLAY_TYPES: Record<string, string> = { '.webp': 'image/webp', '.jpg': 'image/jpeg', '.mp4': 'video/mp4' };
 
 export interface ReviewOptions {
   dataDir: string;
@@ -53,35 +53,35 @@ export function reviewServer(opts: ReviewOptions): Server {
     `SELECT id FROM media WHERE event_key = ? AND status = 'ready' AND thumb_path IS NOT NULL ORDER BY taken_at, id`,
   );
   const thumbPath = db.prepare('SELECT thumb_path FROM media WHERE id = ?');
+  const displayPath = db.prepare('SELECT display_path FROM media WHERE id = ?');
 
   const readEvents = () => JSON.parse(readFileSync(eventsFile, 'utf8')) as EventPlacesFile;
 
+  // Events still to do come first, the biggest at the top.
   function listEvents() {
     const events = readEvents()
-      .events.sort((a, b) => Number(b.needsReview) - Number(a.needsReview) || b.count - a.count)
-      .map((ev) => {
-        const ids = (eventThumbs.all(ev.eventKey) as { id: string }[]).map((r) => r.id);
-        const n = Math.min(THUMBS_PER_EVENT, ids.length);
-        // spread over the whole event, not just its first minutes
-        return { ...ev, thumbs: Array.from({ length: n }, (_, i) => ids[Math.floor((i * ids.length) / n)]!) };
-      });
+      .events.sort((a, b) => Number(a.confirmed !== undefined) - Number(b.confirmed !== undefined) || b.count - a.count)
+      .map((ev) => ({ ...ev, thumbs: (eventThumbs.all(ev.eventKey) as { id: string }[]).map((r) => r.id) }));
     return { events, command };
   }
 
   // Read, change and write without awaiting, so two saves can't overwrite each other.
-  function saveEvent(body: { eventKey?: unknown; isHome?: unknown; place?: PlaceMatch | null }) {
+  function saveEvent(body: { eventKey?: unknown; action?: unknown; isHome?: unknown; place?: PlaceMatch | null }) {
     const file = readEvents();
     const ev = file.events.find((e) => e.eventKey === body.eventKey);
     if (!ev) throw new HttpError(404, 'unknown event');
-    const { place, isHome } = body;
+    const { action, place, isHome } = body;
+    if (action !== 'place' && action !== 'unknown' && action !== 'leave-out') throw new HttpError(400, 'unknown action');
     if (typeof isHome !== 'boolean') throw new HttpError(400, 'isHome must be true or false');
-    if (place) {
-      if (!validLatLon(place.lat, place.lon) || typeof place.name !== 'string' || typeof place.country !== 'string') {
+    if (action === 'place') {
+      if (!place || !validLatLon(place.lat, place.lon) || typeof place.name !== 'string' || typeof place.country !== 'string') {
         throw new HttpError(400, 'invalid place');
       }
       if (ev.lat !== place.lat || ev.lon !== place.lon) ev.region = null;
       Object.assign(ev, { lat: place.lat, lon: place.lon, city: place.name, country: place.country, matchStatus: 'matched' });
     }
+    ev.confirmed = action === 'place';
+    ev.gameEligible = action !== 'leave-out';
     ev.isHome = isHome;
     ev.needsReview = false;
     file.summary = summarizeEvents(file.events, file.summary.totalFiles);
@@ -133,6 +133,11 @@ export function reviewServer(opts: ReviewOptions): Server {
       if (url.pathname.startsWith('/thumb/')) {
         const row = thumbPath.get(url.pathname.slice('/thumb/'.length)) as { thumb_path: string | null } | undefined;
         if (row?.thumb_path) return send('image/webp', await readFile(storage.abs(row.thumb_path)));
+      }
+      if (url.pathname.startsWith('/view/')) {
+        const row = displayPath.get(url.pathname.slice('/view/'.length)) as { display_path: string | null } | undefined;
+        const type = row?.display_path && DISPLAY_TYPES[path.extname(row.display_path)];
+        if (type) return send(type, await readFile(storage.abs(row.display_path!)));
       }
     } else if (req.method === 'POST') {
       // A JSON content type can't be sent cross-origin without a preflight, which we never answer.

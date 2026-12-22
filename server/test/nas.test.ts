@@ -393,6 +393,10 @@ describe('extractEvents and importNas', () => {
 
     const eventPlacesPath = path.join(dataDir, 'event-places.json');
     await extractEvents({ manifestPath, outFile: eventPlacesPath });
+    // Only places the owner confirmed are applied.
+    const confirmed = JSON.parse(readFileSync(eventPlacesPath, 'utf8')) as { events: { confirmed?: boolean }[] };
+    for (const ev of confirmed.events) ev.confirmed = true;
+    writeFileSync(eventPlacesPath, JSON.stringify(confirmed, null, 2));
 
     const storage = new Storage(dataDir);
     storage.init();

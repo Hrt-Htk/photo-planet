@@ -77,19 +77,44 @@ describe('review page', () => {
   it('saves a place in the same file format, and --resume applies it', async () => {
     const before = readFileSync(eventsFile, 'utf8');
     const [lyon] = places.search('lyon, fr', 1);
-    const res = await post('/api/event', { eventKey: readEvents().events[0]!.eventKey, isHome: true, place: lyon });
+    const eventKey = readEvents().events[0]!.eventKey;
+    const res = await post('/api/event', { eventKey, action: 'place', isHome: true, place: lyon });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { command: string }).command).toContain('npm run import-nas -w server -- --resume');
 
     const text = readFileSync(eventsFile, 'utf8');
     const after = readEvents();
     expect(text).toBe(JSON.stringify(after, null, 2) + '\n');
-    expect(Object.keys(after.events[0]!)).toEqual(Object.keys((JSON.parse(before) as EventPlacesFile).events[0]!));
+    expect(Object.keys(after.events[0]!)).toEqual([...Object.keys((JSON.parse(before) as EventPlacesFile).events[0]!), 'confirmed']);
     expect(after.events[0]).toMatchObject({ city: 'Lyon', isHome: true, needsReview: false, matchStatus: 'matched' });
     expect(after.summary).toMatchObject({ matched: 1, needsReview: 0, totalFiles: 2 });
 
     await runImport();
     expect(row(ids[0]!)).toMatchObject({ place_city: 'Lyon', is_home: 1, location_source: 'manual' });
+  });
+
+  it('applies a place only while the owner confirms it', async () => {
+    const eventKey = readEvents().events[0]!.eventKey;
+    await post('/api/event', { eventKey, action: 'unknown', isHome: false });
+    // lat/lon stay in the file as a suggestion
+    expect(readEvents().events[0]).toMatchObject({ confirmed: false, gameEligible: true, city: 'Lyon' });
+    await runImport();
+    expect(row(ids[1]!)).toMatchObject({ lat: null, location_source: null, game_eligible: 1 });
+
+    await post('/api/event', { eventKey, action: 'leave-out', isHome: false });
+    await runImport();
+    expect(row(ids[1]!)).toMatchObject({ lat: null, game_eligible: 0 });
+
+    const [lyon] = places.search('lyon, fr', 1);
+    await post('/api/event', { eventKey, action: 'place', isHome: false, place: lyon });
+    await runImport();
+    expect(row(ids[1]!)).toMatchObject({ place_city: 'Lyon', game_eligible: 1 });
+    expect((await post('/api/event', { eventKey, action: 'place', isHome: false })).status).toBe(400);
+  });
+
+  it('serves the display file', async () => {
+    expect((await fetch(`${base}/view/${ids[0]}`)).headers.get('content-type')).toMatch(/^image\//);
+    expect((await fetch(`${base}/view/nope`)).status).toBe(404);
   });
 
   it('keeps an exclusion through --resume, including a reprocessed item, until restored', async () => {

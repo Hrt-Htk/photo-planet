@@ -20,7 +20,8 @@
   .muted { color: #a6a1c0; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
   .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .thumbs img { height: 110px; max-width: 100%; object-fit: cover; }
+  .thumbs img { height: 170px; max-width: 100%; object-fit: cover; display: block; }
+  section.done { opacity: .55; }
   .search { flex: 1 1 260px; position: relative; }
   .search ul { list-style: none; margin: 2px 0 0; padding: 0; position: absolute; left: 0; right: 0; z-index: 1; background: #2c2845; }
   .search li button { width: 100%; text-align: left; border: 0; }
@@ -38,7 +39,7 @@
     <span id="status" class="muted" role="status"></span>
   </div>
 </header>
-<div id="apply" hidden>Places saved. Once no import is running, apply them from the repository folder with:<code></code></div>
+<div id="apply" hidden>Saved. To show it in the game, apply from the repository folder with:<code></code></div>
 <main id="main"></main>
 <script type="module">
 const $ = (sel) => document.querySelector(sel);
@@ -58,57 +59,92 @@ async function api(path, body) {
 const fail = (err) => { $('#status').className = 'error'; $('#status').textContent = err.message; };
 const note = (text) => { $('#status').className = 'muted'; $('#status').textContent = text; };
 
-function eventCard(ev) {
-  let place = null;
+const PREVIEW = 8;
+const viewable = (id) => el('a', { href: `/view/${encodeURIComponent(id)}`, target: '_blank' }, thumb(id));
+const spread = (ids, n) => (ids.length <= n ? ids : Array.from({ length: n }, (_, i) => ids[Math.floor((i * ids.length) / n)]));
+const label = (p) => [p.name, p.country].filter(Boolean).join(', ');
+
+function eventCard(ev, progress) {
+  let picked = null;
   const where = el('div');
-  const describe = () => {
-    const town = place ? `${place.name}, ${place.country} (not saved)` : ev.city || ev.country ? [ev.city, ev.country].filter(Boolean).join(', ') : 'no place';
-    where.textContent = `${town} · ${ev.needsReview ? `to review (${ev.matchStatus})` : 'ok'}`;
-  };
   const list = el('ul');
   const input = el('input', { type: 'search', placeholder: 'Town, or "town, country"', autocomplete: 'off' });
+  const home = el('input', { type: 'checkbox', checked: ev.isHome });
+  const button = (textContent, onclick) => el('button', { type: 'button', textContent, onclick });
+  const suggestion = () =>
+    ev.lat === null ? null : { name: ev.city ?? '', country: ev.country ?? '', lat: ev.lat, lon: ev.lon };
+
+  const save = button('Save place', () => send('place', picked));
+  const useSuggestion = button('Suggestion is right', () => send('place', suggestion()));
+  const describe = () => {
+    const done = ev.confirmed !== undefined;
+    const guess = suggestion();
+    if (picked) where.textContent = `Picked: ${label(picked)} (not saved)`;
+    else if (ev.confirmed) where.textContent = `✓ Saved: ${label(guess)}`;
+    else if (ev.gameEligible === false && done) where.textContent = '✓ Left out of the game';
+    else if (done) where.textContent = '✓ Unknown place';
+    else where.textContent = guess ? `Suggestion, not used: ${label(guess)}` : 'No suggestion';
+    save.disabled = !picked;
+    useSuggestion.hidden = done || !guess;
+    section.classList.toggle('done', done);
+  };
+  async function send(action, place) {
+    try {
+      const res = await api('/api/event', { eventKey: ev.eventKey, action, place, isHome: home.checked });
+      ev = { ...res.event, thumbs: ev.thumbs };
+      picked = null;
+      describe();
+      $('#apply code').textContent = res.command;
+      $('#apply').hidden = false;
+      progress(ev);
+    } catch (err) { fail(err); }
+  }
+
   let latest = 0;
   input.addEventListener('input', async () => {
     const mine = ++latest;
     try {
       const { places } = await api(`/api/places?q=${encodeURIComponent(input.value)}`);
       if (mine !== latest) return;
-      list.replaceChildren(...places.map((p) => el('li', {}, el('button', {
-        type: 'button',
-        textContent: `${p.name}, ${p.country}`,
-        onclick: () => { place = p; input.value = ''; list.replaceChildren(); describe(); },
+      list.replaceChildren(...places.map((p) => el('li', {}, button(label(p), () => {
+        picked = p;
+        input.value = '';
+        list.replaceChildren();
+        describe();
       }))));
     } catch (err) { fail(err); }
   });
-  const home = el('input', { type: 'checkbox', checked: ev.isHome });
-  const save = el('button', { type: 'button', textContent: 'Save' });
-  save.onclick = async () => {
-    save.disabled = true;
-    try {
-      const res = await api('/api/event', { eventKey: ev.eventKey, isHome: home.checked, place });
-      ev = res.event;
-      place = null;
-      describe();
-      $('#apply code').textContent = res.command;
-      $('#apply').hidden = false;
-      note('Saved. The command to apply places is at the top of the page.');
-    } catch (err) { fail(err); }
-    save.disabled = false;
-  };
-  describe();
-  return el('section', {},
+
+  const photos = el('div', { className: 'thumbs' }, ...spread(ev.thumbs, PREVIEW).map(viewable));
+  const more = button(`All ${ev.thumbs.length} photos`, () => {
+    photos.replaceChildren(...ev.thumbs.map(viewable));
+    more.hidden = true;
+  });
+  more.hidden = ev.thumbs.length <= PREVIEW;
+  const section = el('section', {},
     el('h2', { textContent: ev.eventName }),
     el('div', { className: 'muted', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
     where,
-    el('div', { className: 'thumbs' }, ...ev.thumbs.map(thumb)),
+    photos,
+    el('div', { className: 'row' }, more),
     el('div', { className: 'row' }, el('div', { className: 'search' }, input, list), el('label', {}, home, ' home'), save),
+    el('div', { className: 'row' }, useSuggestion, button("Don't know", () => send('unknown')), button('Leave out of game', () => send('leave-out'))),
   );
+  describe();
+  return section;
 }
 
 async function showEvents() {
   const { events } = await api('/api/events');
-  note(`${events.filter((e) => e.needsReview).length} of ${events.length} events to review`);
-  $('#main').replaceChildren(...events.map(eventCard));
+  const done = new Set(events.filter((e) => e.confirmed !== undefined).map((e) => e.eventKey));
+  const total = events.reduce((sum, e) => sum + e.count, 0);
+  const progress = (ev) => {
+    if (ev) done.add(ev.eventKey);
+    const files = events.reduce((sum, e) => sum + (done.has(e.eventKey) ? e.count : 0), 0);
+    note(`${done.size} of ${events.length} events done · ${Math.round((100 * files) / (total || 1))}% of files`);
+  };
+  progress();
+  $('#main').replaceChildren(...events.map((ev) => eventCard(ev, progress)));
 }
 
 async function showFlagged() {

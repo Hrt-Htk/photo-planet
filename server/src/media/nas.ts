@@ -44,6 +44,8 @@ export interface EventPlaceEntry {
   matchStatus: 'matched' | 'ambiguous' | 'unmatched';
   needsReview: boolean;
   candidates?: PlaceMatch[];
+  /** Set by the owner on the review page. Only `true` places are applied; otherwise lat/lon are a suggestion. */
+  confirmed?: boolean;
 }
 
 export interface EventPlacesFile {
@@ -888,7 +890,7 @@ function resolveEventMetadata(params: {
       placeCity = looked.city;
       placeCountry = looked.country;
     }
-  } else if (ev && ev.lat !== null && ev.lon !== null) {
+  } else if (ev?.confirmed && ev.lat !== null && ev.lon !== null) {
     lat = ev.lat;
     lon = ev.lon;
     locationSource = 'manual';
