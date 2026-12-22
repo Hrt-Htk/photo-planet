@@ -9,6 +9,7 @@
  *   --library <dir>     the library folder as Immich sees it
  *   --frames <dir>      folder of video frames named <media id>_NNN.jpg, as Immich sees it
  *   --min-face <0..1>   smallest face height, as a share of the picture height (default 0.05)
+ *   --related           also use photos of the same event or town, except in home towns
  *   --container <name>  Immich database container (default immich_postgres)
  */
 import { execFileSync } from 'node:child_process';
@@ -16,6 +17,7 @@ import path from 'node:path';
 import { config } from '../src/config.js';
 import { openDb } from '../src/db.js';
 import { GAME_PEOPLE_FILE, parseCliArgs, writeJsonAtomic } from '../src/media/nas.js';
+import { relatedIds } from '../src/media/people.js';
 import { Storage } from '../src/storage.js';
 
 const QUERY = `
@@ -36,9 +38,11 @@ function fail(message: string): never {
 }
 
 let values: ReturnType<typeof parseCliArgs>['values'];
+let flags: ReturnType<typeof parseCliArgs>['flags'];
 try {
-  ({ values } = parseCliArgs(process.argv.slice(2), {
+  ({ values, flags } = parseCliArgs(process.argv.slice(2), {
     valueFlags: ['--user', '--library', '--frames', '--min-face', '--container'],
+    booleanFlags: ['--related'],
   }));
 } catch (err) {
   fail((err as Error).message);
@@ -73,8 +77,10 @@ for (const file of out.split('\n').filter(Boolean)) {
   if (typeof id === 'string') ids.add(id);
   else unknown++;
 }
+const related = flags.has('--related') ? relatedIds(db, ids) : [];
 db.close();
 
 if (ids.size === 0) fail('no photo or video matches: check --user, --library and the people in Immich');
-writeJsonAtomic(path.join(config.dataDir, GAME_PEOPLE_FILE), { ids: [...ids].sort() });
+writeJsonAtomic(path.join(config.dataDir, GAME_PEOPLE_FILE), { ids: [...ids, ...related].sort() });
 console.log(`${ids.size} photos and videos show a chosen person (${unknown} files not in the album)`);
+if (flags.has('--related')) console.log(`${related.length} more from the same events and towns`);
