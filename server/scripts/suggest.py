@@ -18,6 +18,7 @@ MODEL = os.environ['LLM_MODEL']
 PHOTOS = 8
 OUT = os.path.join(DATA, 'suggestions.json')
 LOCK = threading.Lock()  # both lanes write the same file
+OWNER_WAITING = threading.Event()
 
 
 def load(name, default):
@@ -57,7 +58,9 @@ def pending(db, results):
     todo = []
     for ev in events:
         # placed or left out; "don't know" (confirmed false, still in the game) is worth a try
-        asked = requests.get(ev['eventKey'], 0)
+        request = requests.get(ev['eventKey'], {})
+        asked = request.get('at', 0)
+        ev['chat'] = request.get('chat', [])
         waiting = asked > results.get(ev['eventKey'], {}).get('asked', 0)
         if not waiting and (ev.get('confirmed') or (ev.get('confirmed') is False and ev.get('gameEligible') is False)):
             continue
@@ -75,7 +78,7 @@ def pending(db, results):
     return todo, notes['family'], confirmed
 
 
-def ask(ev, rows, own, family, confirmed):
+def ask(ev, rows, own, family, confirmed, quick=False):
     noted = [r for r in rows if r[0] in own][:PHOTOS]
     rest = [r for r in rows if r[0] not in own]
     n = PHOTOS - len(noted)
@@ -101,10 +104,14 @@ def ask(ev, rows, own, family, confirmed):
         lines.append('Camera GPS of some photos in this folder: ' + '; '.join(p for p, _ in gps.most_common(3)))
     if confirmed:
         lines.append('Places the family confirmed for other folders:\n' + '\n'.join(confirmed[:80]))
+    if ev.get('chat'):
+        lines.append('Conversation with the family about this folder; what they say is evidence too:\n'
+                     + '\n'.join(f"{m['who']}: {m['text']}" for m in ev['chat']))
     lines.append(
         'Answer with JSON only: {"town": "nearest town, or empty", "country": "", "lat": 0.0, "lon": 0.0, '
         '"confidence": "low|medium|high", "findings": "one or two sentences: what you saw or used", '
-        '"question": "one short question whose answer would settle the place, or empty"}. '
+        '"question": "one short question whose answer would settle the place, or empty", '
+        '"reply": "if there is a conversation, your short answer to the last family message, else empty"}. '
         'The right region is good enough. When a family note names a town, an area or a region, even hesitantly, '
         'answer with a town there and say at least "medium"; if it names several, pick the main one. '
         'Otherwise say "low" unless something visible really identifies the place. '
@@ -114,6 +121,8 @@ def ask(ev, rows, own, family, confirmed):
     if os.environ.get('LLM_API_KEY'):
         headers['authorization'] = 'Bearer ' + os.environ['LLM_API_KEY']
     body = {'model': MODEL, 'max_tokens': 6000, 'temperature': 0.2, 'messages': [{'role': 'user', 'content': content}]}
+    if quick:  # someone is waiting: answer without the long reasoning
+        body['chat_template_kwargs'] = {'enable_thinking': False}
     with urllib.request.urlopen(urllib.request.Request(URL, json.dumps(body).encode(), headers), timeout=900) as res:
         reply = json.load(res)['choices'][0]['message']['content']
     return json.loads(reply[reply.index('{'):reply.rindex('}') + 1])
@@ -134,15 +143,19 @@ def work(asked_lane):
         with sqlite3.connect(f'file:{db_file}?mode=ro', uri=True) as db:
             todo, family, confirmed = pending(db, results)
         todo = [t for t in todo if is_waiting(t, results) == asked_lane]
+        if asked_lane:
+            OWNER_WAITING.set() if todo else OWNER_WAITING.clear()
+        elif OWNER_WAITING.is_set():
+            todo = []  # leave the model to the owner's question
         if not todo:
-            time.sleep(3)
+            time.sleep(1)
             continue
         ev, rows, own, key, asked = todo[0]  # one at a time, so new notes are picked up next
         try:
             try:
-                answer = ask(ev, rows, own, family, confirmed)
+                answer = ask(ev, rows, own, family, confirmed, asked_lane)
             except ValueError:  # now and then the reply is not valid JSON
-                answer = ask(ev, rows, own, family, confirmed)
+                answer = ask(ev, rows, own, family, confirmed, asked_lane)
         except urllib.error.HTTPError as e:
             print(f'model server said {e.code}', flush=True)
             time.sleep(60)

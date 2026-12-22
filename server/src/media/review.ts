@@ -29,6 +29,11 @@ export interface ReviewOptions {
   places: Places;
 }
 
+interface Request {
+  at: number;
+  chat: { who: 'family' | 'ai'; text: string }[];
+}
+
 class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -67,11 +72,14 @@ export function reviewServer(opts: ReviewOptions): Server {
     return { events, command, ...readNotes(opts.dataDir) };
   }
 
+  function readAnswers(): Record<string, Record<string, unknown>> {
+    const file = path.join(opts.dataDir, 'suggestions.json');
+    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>) : {};
+  }
+
   // The model's answers, each with a place to use when it is reasonably sure.
   function listSuggestions() {
-    const file = path.join(opts.dataDir, 'suggestions.json');
-    if (!existsSync(file)) return { suggestions: {} };
-    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+    const raw = readAnswers();
     const suggestions = Object.fromEntries(
       Object.entries(raw).filter(([, s]) => !s.error || s.asked).map(([eventKey, s]) => {
         const lat = Number(s.lat);
@@ -86,6 +94,7 @@ export function reviewServer(opts: ReviewOptions): Server {
         return [eventKey, {
           asked: Number(s.asked ?? 0),
           failed: Boolean(s.error),
+          reply: String(s.reply ?? ''),
           confidence: String(s.confidence ?? ''),
           findings: String(s.findings ?? ''),
           question: String(s.question ?? ''),
@@ -97,17 +106,23 @@ export function reviewServer(opts: ReviewOptions): Server {
   }
 
   // Put one event at the front of the model's queue.
-  function ask(body: { eventKey?: unknown }) {
+  function ask(body: { eventKey?: unknown; message?: unknown }) {
     const { eventKey } = body;
     if (typeof eventKey !== 'string' || !readEvents().events.some((e) => e.eventKey === eventKey)) {
       throw new HttpError(404, 'unknown event');
     }
     const file = path.join(opts.dataDir, 'suggest-requests.json');
-    const requests = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, number>) : {};
+    const requests = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, Request>) : {};
+    const message = checkNote(body.message ?? '');
+    const chat = requests[eventKey]?.chat ?? [];
+    // the model's last answer joins the conversation before the next message
+    const last = readAnswers()[eventKey];
+    if (last?.reply && chat.at(-1)?.who === 'family') chat.push({ who: 'ai', text: String(last.reply) });
+    if (message) chat.push({ who: 'family', text: message });
     const asked = Date.now();
-    requests[eventKey] = asked;
+    requests[eventKey] = { at: asked, chat };
     writeJsonAtomic(file, requests);
-    return { asked };
+    return { asked, chat };
   }
 
   function checkPlace(place: PlaceMatch) {

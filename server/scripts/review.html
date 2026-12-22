@@ -33,6 +33,8 @@
   .pick span { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 12px; background: #000c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .ai { border-left: 3px solid #6a5acd; padding: 4px 8px; margin-top: 6px; }
   .ai button { margin-top: 4px; }
+  .chat { margin-top: 6px; }
+  .chat input { flex: 1 1 200px; font: inherit; color: inherit; background: #2c2845; border: 1px solid #4b4670; border-radius: 4px; padding: 6px 10px; }
   .selection { border: 1px solid #6a5acd; border-radius: 6px; padding: 8px; margin-top: 8px; }
   .search { flex: 1 1 260px; position: relative; }
   .search ul { list-style: none; margin: 2px 0 0; padding: 0; position: absolute; left: 0; right: 0; z-index: 1; background: #2c2845; }
@@ -202,6 +204,7 @@ function eventCard(ev, progress, photoNotes) {
     if (closed) section.scrollIntoView({ block: 'nearest' });
   });
   const askButton = el('button', { type: 'button', textContent: 'Ask the AI' });
+  const chatBox = el('div', { className: 'chat' });
   const section = el('section', {},
     el('div', { className: 'head' }, el('h2', { textContent: ev.eventName }), collapse),
     el('div', { className: 'muted info', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
@@ -210,7 +213,8 @@ function eventCard(ev, progress, photoNotes) {
     el('div', { className: 'row' }, more),
     selection,
     el('div', { className: 'row' }, noteBox),
-    el('div', { className: 'row' }, search, el('label', {}, home, ' home'), save, askButton),
+    el('div', { className: 'row' }, search, el('label', {}, home, ' home'), save),
+    chatBox,
     el('div', { className: 'row' }, useSuggestion, button("Don't know", () => send('unknown')), button('Leave out of game', () => send('leave-out'))),
   );
   describe();
@@ -221,7 +225,12 @@ function eventCard(ev, progress, photoNotes) {
   section.showSuggestion = (s) => {
     if (asked && (s?.asked ?? 0) < asked) return; // still waiting
     const wanted = asked > 0;
-    if (wanted) { asked = 0; askButton.disabled = false; askButton.textContent = 'Ask the AI'; }
+    if (wanted) {
+      asked = 0;
+      askButton.disabled = false;
+      askButton.textContent = 'Ask the AI';
+      if (s.reply) say('ai', s.reply);
+    }
     ai.hidden = !s || (settled() && !s.asked);
     if (!s) return;
     if (s.failed) {
@@ -237,12 +246,23 @@ function eventCard(ev, progress, photoNotes) {
       ...(s.place ? [button('Use this place', async () => { await send('place', s.place); ai.hidden = settled(); })] : []),
     );
   };
+  const message = el('input', { type: 'text', placeholder: 'Tell or ask the AI about this folder…' });
+  const log = el('div');
+  const say = (who, text) => log.append(el('div', { className: who === 'ai' ? '' : 'muted', textContent: `${who === 'ai' ? 'AI' : 'You'}: ${text}` }));
+  message.onkeydown = (e) => { if (e.key === 'Enter') askButton.click(); };
+  chatBox.append(log, el('div', { className: 'row' }, message, askButton));
   askButton.onclick = async () => {
+    if (askButton.disabled) return;
+    const text = message.value.trim();
     askButton.disabled = true;
     askButton.textContent = 'AI is looking…';
     try {
       await send('note'); // so it reads what is in the box
-      ({ asked } = await api('/api/ask', { eventKey: ev.eventKey }));
+      const res = await api('/api/ask', { eventKey: ev.eventKey, message: text });
+      asked = res.asked;
+      message.value = '';
+      log.replaceChildren();
+      for (const m of res.chat) say(m.who, m.text);
       const wait = setInterval(() => (asked ? showSuggestions().catch(fail) : clearInterval(wait)), 4000);
     } catch (err) {
       askButton.disabled = false;

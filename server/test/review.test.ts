@@ -137,8 +137,11 @@ describe('review page', () => {
 
   it('queues an event for the model', async () => {
     const eventKey = readEvents().events[0]!.eventKey;
-    const { asked } = (await (await post('/api/ask', { eventKey })).json()) as { asked: number };
-    expect(JSON.parse(readFileSync(path.join(dataDir, 'suggest-requests.json'), 'utf8'))).toEqual({ [eventKey]: asked });
+    await post('/api/ask', { eventKey, message: 'near the sea?' });
+    writeFileSync(path.join(dataDir, 'suggestions.json'), JSON.stringify({ [eventKey]: { reply: 'which sea?' } }));
+    const { asked } = (await (await post('/api/ask', { eventKey, message: 'the med' })).json()) as { asked: number };
+    const chat = [{ who: 'family', text: 'near the sea?' }, { who: 'ai', text: 'which sea?' }, { who: 'family', text: 'the med' }];
+    expect(JSON.parse(readFileSync(path.join(dataDir, 'suggest-requests.json'), 'utf8'))).toEqual({ [eventKey]: { at: asked, chat } });
     expect((await post('/api/ask', { eventKey: 'nope' })).status).toBe(404);
   });
 
