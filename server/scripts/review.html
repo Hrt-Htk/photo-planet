@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Library review</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: #14121f; color: #e8e6f0; }
+  header { position: sticky; top: 0; z-index: 2; background: #1d1a2e; padding: 8px 12px; }
+  #apply { padding: 8px 12px; background: #1d1a2e; }
+  main { padding: 12px; max-width: 1100px; margin: 0 auto; }
+  button, input[type=search] { font: inherit; color: inherit; background: #2c2845; border: 1px solid #4b4670; border-radius: 4px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.on { background: #6a5acd; border-color: #a99cf0; }
+  input[type=search] { width: 100%; box-sizing: border-box; }
+  code { display: block; margin: 4px 0; padding: 6px; background: #000; overflow-wrap: anywhere; user-select: all; }
+  section { border: 1px solid #343052; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  .muted { color: #a6a1c0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .thumbs img { height: 110px; max-width: 100%; object-fit: cover; }
+  .search { flex: 1 1 260px; position: relative; }
+  .search ul { list-style: none; margin: 2px 0 0; padding: 0; position: absolute; left: 0; right: 0; z-index: 1; background: #2c2845; }
+  .search li button { width: 100%; text-align: left; border: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .item { border: 2px solid #343052; border-radius: 6px; padding: 6px; }
+  .item.exclude { border-color: #d0605e; }
+  .item.keep { border-color: #5fa870; }
+  .item img { width: 100%; height: 200px; object-fit: contain; background: #000; }
+  .error { color: #ff8a80; }
+</style>
+<header>
+  <div class="row" style="margin:0">
+    <button id="tab-events">Events</button>
+    <button id="tab-flagged">Flagged photos</button>
+    <span id="status" class="muted" role="status"></span>
+  </div>
+</header>
+<div id="apply" hidden>Places saved. Once no import is running, apply them from the repository folder with:<code></code></div>
+<main id="main"></main>
+<script type="module">
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const thumb = (id) => el('img', { src: `/thumb/${encodeURIComponent(id)}`, loading: 'lazy', alt: '' });
+
+async function api(path, body) {
+  const res = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+const fail = (err) => { $('#status').className = 'error'; $('#status').textContent = err.message; };
+const note = (text) => { $('#status').className = 'muted'; $('#status').textContent = text; };
+
+function eventCard(ev) {
+  let place = null;
+  const where = el('div');
+  const describe = () => {
+    const town = place ? `${place.name}, ${place.country} (not saved)` : ev.city || ev.country ? [ev.city, ev.country].filter(Boolean).join(', ') : 'no place';
+    where.textContent = `${town} · ${ev.needsReview ? `to review (${ev.matchStatus})` : 'ok'}`;
+  };
+  const list = el('ul');
+  const input = el('input', { type: 'search', placeholder: 'Town, or "town, country"', autocomplete: 'off' });
+  let latest = 0;
+  input.addEventListener('input', async () => {
+    const mine = ++latest;
+    try {
+      const { places } = await api(`/api/places?q=${encodeURIComponent(input.value)}`);
+      if (mine !== latest) return;
+      list.replaceChildren(...places.map((p) => el('li', {}, el('button', {
+        type: 'button',
+        textContent: `${p.name}, ${p.country}`,
+        onclick: () => { place = p; input.value = ''; list.replaceChildren(); describe(); },
+      }))));
+    } catch (err) { fail(err); }
+  });
+  const home = el('input', { type: 'checkbox', checked: ev.isHome });
+  const save = el('button', { type: 'button', textContent: 'Save' });
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      const res = await api('/api/event', { eventKey: ev.eventKey, isHome: home.checked, place });
+      ev = res.event;
+      place = null;
+      describe();
+      $('#apply code').textContent = res.command;
+      $('#apply').hidden = false;
+      note('Saved. The command to apply places is at the top of the page.');
+    } catch (err) { fail(err); }
+    save.disabled = false;
+  };
+  describe();
+  return el('section', {},
+    el('h2', { textContent: ev.eventName }),
+    el('div', { className: 'muted', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
+    where,
+    el('div', { className: 'thumbs' }, ...ev.thumbs.map(thumb)),
+    el('div', { className: 'row' }, el('div', { className: 'search' }, input, list), el('label', {}, home, ' home'), save),
+  );
+}
+
+async function showEvents() {
+  const { events } = await api('/api/events');
+  note(`${events.filter((e) => e.needsReview).length} of ${events.length} events to review`);
+  $('#main').replaceChildren(...events.map(eventCard));
+}
+
+async function showFlagged() {
+  const { flagged } = await api('/api/flagged');
+  const count = () => {
+    const n = (d) => flagged.filter((f) => f.decision === d).length;
+    note(`${flagged.length} flagged · ${n('exclude')} excluded · ${n('keep')} kept · ${n(null)} to decide`);
+  };
+  count();
+  const card = (f) => {
+    const node = el('div', { className: `item ${f.decision ?? ''}` });
+    const buttons = [['exclude', 'Exclude'], ['keep', 'Keep']].map(([decision, label]) => {
+      const b = el('button', { type: 'button', textContent: label, className: f.decision === decision ? 'on' : '' });
+      b.onclick = async () => {
+        try {
+          await api('/api/decision', { id: f.id, decision });
+          f.decision = decision;
+          node.className = `item ${decision}`;
+          for (const other of buttons) other.className = other === b ? 'on' : '';
+          count();
+        } catch (err) { fail(err); }
+      };
+      return b;
+    });
+    node.append(thumb(f.id), el('div', { className: 'muted', textContent: `${f.reason} · ${f.score.toFixed(2)}` }), el('div', { className: 'row' }, ...buttons));
+    return node;
+  };
+  const sorted = [...flagged].sort((a, b) => a.reason.localeCompare(b.reason) || b.score - a.score);
+  $('#main').replaceChildren(sorted.length ? el('div', { className: 'grid' }, ...sorted.map(card)) : el('p', { textContent: 'Nothing flagged. Run the pre-filter first.' }));
+}
+
+for (const [tab, show] of [['#tab-events', showEvents], ['#tab-flagged', showFlagged]]) {
+  $(tab).onclick = () => {
+    for (const b of document.querySelectorAll('header button')) b.classList.toggle('on', b.matches(tab));
+    show().catch(fail);
+  };
+}
+$('#tab-events').click();
+</script>

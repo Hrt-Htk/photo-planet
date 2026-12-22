@@ -1,0 +1,158 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import type { Places, PlaceMatch } from '../geo/places.js';
+import { Storage } from '../storage.js';
+import { validLatLon } from './metadata.js';
+import {
+  DECISIONS_FILE,
+  type EventPlacesFile,
+  readDecisions,
+  summarizeEvents,
+  writeJsonAtomic,
+} from './nas.js';
+
+const PAGE = fileURLToPath(new URL('../../scripts/review.html', import.meta.url));
+const THUMBS_PER_EVENT = 5;
+
+export interface ReviewOptions {
+  dataDir: string;
+  /** The address the server is bound to, accepted as a Host header. */
+  host: string;
+  mediaRoot: string | undefined;
+  places: Places;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * The owner's temporary review page: set event places and decide on the
+ * pre-filter's junk candidates. Not part of the app, and it has no login.
+ */
+export function reviewServer(opts: ReviewOptions): Server {
+  const storage = new Storage(opts.dataDir);
+  const db = new Database(storage.dbFile, { fileMustExist: true });
+  const eventsFile = path.join(opts.dataDir, 'event-places.json');
+  const prefilterFile = path.join(opts.dataDir, 'prefilter.json');
+  const command = `MEDIA_ROOT=${opts.mediaRoot ? shellQuote(opts.mediaRoot) : '<library folder>'} DATA_DIR=${shellQuote(opts.dataDir)} npm run import-nas -w server -- --resume`;
+
+  const eventThumbs = db.prepare(
+    `SELECT id FROM media WHERE event_key = ? AND status = 'ready' AND thumb_path IS NOT NULL ORDER BY taken_at, id`,
+  );
+  const thumbPath = db.prepare('SELECT thumb_path FROM media WHERE id = ?');
+
+  const readEvents = () => JSON.parse(readFileSync(eventsFile, 'utf8')) as EventPlacesFile;
+
+  function listEvents() {
+    const events = readEvents()
+      .events.sort((a, b) => Number(b.needsReview) - Number(a.needsReview) || b.count - a.count)
+      .map((ev) => {
+        const ids = (eventThumbs.all(ev.eventKey) as { id: string }[]).map((r) => r.id);
+        const n = Math.min(THUMBS_PER_EVENT, ids.length);
+        // spread over the whole event, not just its first minutes
+        return { ...ev, thumbs: Array.from({ length: n }, (_, i) => ids[Math.floor((i * ids.length) / n)]!) };
+      });
+    return { events, command };
+  }
+
+  // Read, change and write without awaiting, so two saves can't overwrite each other.
+  function saveEvent(body: { eventKey?: unknown; isHome?: unknown; place?: PlaceMatch | null }) {
+    const file = readEvents();
+    const ev = file.events.find((e) => e.eventKey === body.eventKey);
+    if (!ev) throw new HttpError(404, 'unknown event');
+    const { place, isHome } = body;
+    if (typeof isHome !== 'boolean') throw new HttpError(400, 'isHome must be true or false');
+    if (place) {
+      if (!validLatLon(place.lat, place.lon) || typeof place.name !== 'string' || typeof place.country !== 'string') {
+        throw new HttpError(400, 'invalid place');
+      }
+      if (ev.lat !== place.lat || ev.lon !== place.lon) ev.region = null;
+      Object.assign(ev, { lat: place.lat, lon: place.lon, city: place.name, country: place.country, matchStatus: 'matched' });
+    }
+    ev.isHome = isHome;
+    ev.needsReview = false;
+    file.summary = summarizeEvents(file.events, file.summary.totalFiles);
+    writeJsonAtomic(eventsFile, file);
+    return { event: ev, command };
+  }
+
+  function listFlagged() {
+    if (!existsSync(prefilterFile)) return { flagged: [] };
+    const { flagged } = JSON.parse(readFileSync(prefilterFile, 'utf8')) as {
+      flagged: { id: string; reason: string; score: number }[];
+    };
+    const decisions = readDecisions(opts.dataDir);
+    return {
+      flagged: flagged.filter((f) => thumbPath.get(f.id)).map((f) => ({ ...f, decision: decisions[f.id] ?? null })),
+    };
+  }
+
+  function decide(body: { id?: unknown; decision?: unknown }) {
+    const { id, decision } = body;
+    if (decision !== 'exclude' && decision !== 'keep') throw new HttpError(400, 'decision must be exclude or keep');
+    if (typeof id !== 'string' || !thumbPath.get(id)) throw new HttpError(404, 'unknown item');
+    const decisions = readDecisions(opts.dataDir);
+    // "keep" only undoes our own exclusion; it never overrides the folder and event rules.
+    if (decision === 'exclude' || decisions[id] === 'exclude') {
+      db.prepare('UPDATE media SET game_eligible = ? WHERE id = ?').run(decision === 'keep' ? 1 : 0, id);
+    }
+    decisions[id] = decision;
+    writeJsonAtomic(path.join(opts.dataDir, DECISIONS_FILE), decisions);
+    return { id, decision };
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
+    // Refuse other host names, so a web page can't reach us by DNS rebinding.
+    const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    if (hostname !== 'localhost' && hostname !== opts.host && !isIP(hostname)) throw new HttpError(403, 'bad host');
+
+    const send = (type: string, data: string | Buffer) => {
+      res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' }).end(data);
+    };
+    const json = (value: unknown) => send('application/json', JSON.stringify(value));
+
+    if (req.method === 'GET') {
+      if (url.pathname === '/') return send('text/html; charset=utf-8', await readFile(PAGE));
+      if (url.pathname === '/api/events') return json(listEvents());
+      if (url.pathname === '/api/flagged') return json(listFlagged());
+      if (url.pathname === '/api/places') return json({ places: opts.places.search(url.searchParams.get('q') ?? '') });
+      if (url.pathname.startsWith('/thumb/')) {
+        const row = thumbPath.get(url.pathname.slice('/thumb/'.length)) as { thumb_path: string | null } | undefined;
+        if (row?.thumb_path) return send('image/webp', await readFile(storage.abs(row.thumb_path)));
+      }
+    } else if (req.method === 'POST') {
+      // A JSON content type can't be sent cross-origin without a preflight, which we never answer.
+      if (req.headers['content-type'] !== 'application/json') throw new HttpError(415, 'JSON only');
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (url.pathname === '/api/event') return json(saveEvent(body));
+      if (url.pathname === '/api/decision') return json(decide(body));
+    }
+    throw new HttpError(404, 'not found');
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err: Error) => {
+      const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) console.error(err);
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: err.message }));
+    });
+  });
+  server.on('close', () => db.close());
+  return server;
+}

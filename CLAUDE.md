@@ -39,6 +39,8 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up --build   # 
 npm run earth -w web -- <natural earth dir>  # regenerate the planet's geography (see script header)
 npm run icons -w web # regenerate favicon/touch icon from the planet renderer
 npm run places -w server -- <geonames dir>  # regenerate place-name data (see script header)
+uv run server/scripts/prefilter.py --data-dir <dir>  # flag likely junk photos into prefilter.json (local model, resumable)
+npm run review -w server -- --host 127.0.0.1 --port 8098  # owner's review page (event places, flagged photos); no login
 ```
 
 In dev the server stores data in `server/data` (git-ignored); in Docker it uses `/data`.

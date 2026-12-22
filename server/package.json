@@ -10,7 +10,8 @@
     "check": "tsc -p tsconfig.json --noEmit && vitest run",
     "places": "tsx scripts/make-places.ts",
     "extract-events": "tsx scripts/extract-events.ts",
-    "import-nas": "tsx scripts/import-nas.ts"
+    "import-nas": "tsx scripts/import-nas.ts",
+    "review": "tsx scripts/review.ts"
   },
   "dependencies": {
     "@fastify/compress": "^9.4.2",
