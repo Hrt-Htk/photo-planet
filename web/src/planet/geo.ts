@@ -155,7 +155,7 @@ export function clusterItems<T extends Located>(items: T[] | ClusterInput<T>, ra
   // creation order: the earliest-created match wins.
   const cell = Math.max(1e-4, 2 * Math.sin((radiusDeg * DEG) / 2));
   const grid = new Map<number, Building[]>();
-  const SPAN = 1 << 13; // cell indices fit easily: |index| <= 1 / cell
+  const SPAN = 1 << 14; // cell indices fit easily: |index| <= 1 / cell (<= 10000)
   const key = (ix: number, iy: number, iz: number) => ((ix + SPAN) * 2 * SPAN + (iy + SPAN)) * 2 * SPAN + (iz + SPAN);
   for (let n = 0; n < sorted.length; n++) {
     const vx = vecs[n * 3]!;

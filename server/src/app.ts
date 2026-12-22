@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyCompress from '@fastify/compress';
@@ -130,6 +130,26 @@ export function buildApp(overrides: Partial<Config> = {}) {
   app.register(async (scope) => mediaRoutes(scope, ctx));
   app.register(async (scope) => {
     registerGame(scope, ctx);
+  });
+
+  // Optional vector/terrain PMTiles and town presets under DATA_DIR/maps with HTTP Range support.
+  app.get<{ Params: { name: string } }>('/maps/:name', async (req, reply) => {
+    const { name } = req.params;
+    if (!/^[a-zA-Z0-9._-]+\.(pmtiles|json)$/.test(name)) {
+      return reply.code(404).send({ error: 'introuvable' });
+    }
+    const mapsDir = path.join(storage.root, 'maps');
+    const target = path.join(mapsDir, name);
+    try {
+      if (!statSync(target).isFile()) return reply.code(404).send({ error: 'introuvable' });
+    } catch {
+      return reply.code(404).send({ error: 'introuvable' });
+    }
+    const mime = name.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/octet-stream';
+    return reply
+      .type(mime)
+      .header('cache-control', 'no-cache')
+      .sendFile(`maps/${name}`, storage.root);
   });
 
   const indexFile = path.join(config.webDist, 'index.html');

@@ -21,6 +21,9 @@
     "world-atlas": "^2.0.2"
   },
   "dependencies": {
-    "@fontsource/silkscreen": "^5.3.0"
+    "@fontsource/silkscreen": "^5.3.0",
+    "@mapbox/vector-tile": "^3.0.0",
+    "pbf": "^5.2.1",
+    "pmtiles": "^4.5.0"
   }
 }

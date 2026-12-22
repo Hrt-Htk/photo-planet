@@ -1,5 +1,7 @@
 import { BIOME } from '../planet/earth-format';
+import type { DetailTileLayer } from '../planet/detail-tiles';
 import type { EarthMap } from '../planet/earth';
+import { MAT } from '../planet/rasterize-tile';
 import { DEG, fastAtan2, toVec, type View } from '../planet/geo';
 import { BAYER4, fbm, rand3 } from './noise';
 import { C } from './palette';
@@ -18,6 +20,24 @@ RAMPS[BIOME.ice] = [C.iceNight, C.iceDark, C.ice];
 RAMPS[BIOME.lake] = [C.oceanDark, C.shallowDark, C.shallow];
 const CLOUD = [C.iceNight, C.iceDark, C.ice];
 const FLAT = new Uint32Array(RAMPS.flat());
+const DETAIL_RAMPS: number[][] = RAMPS.map((r) => [...r]);
+DETAIL_RAMPS[MAT.scrub] = [C.landNight, C.forestDark, C.grassDark];
+DETAIL_RAMPS[MAT.farmlandA] = [C.landNight, C.forestDark, C.grassDark];
+DETAIL_RAMPS[MAT.farmlandB] = [C.landNight, C.grassDark, C.desertDark];
+DETAIL_RAMPS[MAT.urban] = [C.landNight, C.rockDark, C.rock];
+DETAIL_RAMPS[MAT.roadMotorway] = [C.landNight, C.desertDark, C.beach];
+DETAIL_RAMPS[MAT.roadPrimary] = [C.landNight, C.rockDark, C.desertDark];
+DETAIL_RAMPS[MAT.roadSecondary] = [C.landNight, C.landNight, C.rockDark];
+DETAIL_RAMPS[MAT.roadMinor] = [C.landNight, C.landNight, C.rockDark];
+DETAIL_RAMPS[MAT.roadPath] = [C.landNight, C.forestDark, C.grassDark];
+DETAIL_RAMPS[MAT.bridgeDeck] = [C.landNight, C.starMid, C.ice];
+DETAIL_RAMPS[MAT.bridgeEdge] = [C.landNight, C.landNight, C.landNight];
+DETAIL_RAMPS[MAT.buildingRoofA] = [C.landNight, C.pinDark, C.pinDark];
+DETAIL_RAMPS[MAT.buildingRoofB] = [C.landNight, C.desertDark, C.desertDark];
+DETAIL_RAMPS[MAT.buildingRoofC] = [C.landNight, C.desertDark, C.desert];
+DETAIL_RAMPS[MAT.buildingShadow] = [C.landNight, C.landNight, C.rockDark];
+const DETAIL_FLAT = new Uint32Array(DETAIL_RAMPS.flat());
+const RELIEF_BIAS = new Float32Array([-0.46, -0.34, -0.22, -0.11, 0, 0.1, 0.2, 0.3]);
 const HIGH_CONTRAST_RAMPS = RAMPS.map((r) => [...r]);
 HIGH_CONTRAST_RAMPS[BIOME.shallow] = [C.oceanNight, C.oceanDark, C.shallowDark];
 HIGH_CONTRAST_RAMPS[BIOME.forest] = [C.landNight, C.forest, C.grassDark];
@@ -94,9 +114,9 @@ function warpAt(x: number, y: number, out: Float64Array): void {
 /**
  * Exact sphere maths for a point (nx, ny) on the unit disc, rotated by the
  * view: OUT[0] = u (longitude, 0..1), OUT[1] = v (latitude, 0..1), OUT[2] =
- * light. A plain function writing into a typed array keeps V8's hot loop fast.
+ * light, OUT[3] = Mercator my (0..1, when exact).
  */
-function sphereAt(nx: number, ny: number, r2: number, rot: Float64Array, out: Float64Array): void {
+function sphereAt(nx: number, ny: number, r2: number, rot: Float64Array, out: Float64Array, exact: boolean): void {
   const sp = rot[0]!;
   const cp = rot[1]!;
   const sl = rot[2]!;
@@ -107,15 +127,23 @@ function sphereAt(nx: number, ny: number, r2: number, rot: Float64Array, out: Fl
   const z1 = -ny * sp + nz * cp;
   const wx = nx * cl + z1 * sl;
   const wz = -nx * sl + z1 * cl;
-  out[0] = (fastAtan2(wx, wz) + Math.PI) / (Math.PI * 2);
-  // asin(wy) as atan2(wy, |horizontal|): the horizontal length is free here
-  out[1] = 0.5 - fastAtan2(wy, Math.sqrt(wx * wx + wz * wz)) / Math.PI;
+  const horiz = Math.sqrt(wx * wx + wz * wz);
+  if (exact) {
+    out[0] = (Math.atan2(wx, wz) + Math.PI) / (Math.PI * 2);
+    out[1] = 0.5 - Math.atan2(wy, horiz) / Math.PI;
+    const my = 0.5 - Math.asinh(wy / Math.max(1e-12, horiz)) / (Math.PI * 2);
+    out[3] = my < 0 ? 0 : my > 0.9999999 ? 0.9999999 : my;
+  } else {
+    out[0] = (fastAtan2(wx, wz) + Math.PI) / (Math.PI * 2);
+    // asin(wy) as atan2(wy, |horizontal|): the horizontal length is free here
+    out[1] = 0.5 - fastAtan2(wy, horiz) / Math.PI;
+  }
   out[2] = nx * L[0] + ny * L[1] + nz * L[2];
 }
 
 const ROT = new Float64Array(4);
-const SA = new Float64Array(3); // span start
-const SB = new Float64Array(3); // span end
+const SA = new Float64Array(4); // span start
+const SB = new Float64Array(4); // span end
 const WARP_OUT = new Float64Array(2);
 
 export interface PlanetDrawOptions {
@@ -127,6 +155,10 @@ export interface PlanetDrawOptions {
   clearings?: Uint8Array | null;
   /** High-contrast coastlines + earlier cloud fadeout for the game map. */
   highContrastCoast?: boolean;
+  /** Optional zoomed vector-tile layer. */
+  detail?: DetailTileLayer | null;
+  /** Frame timestamp (ms) for tile dissolve-in. */
+  now?: number;
 }
 
 /** Software-rendered pixel planet: ray-cast every pixel of the disc. */
@@ -219,8 +251,10 @@ export class PlanetRenderer {
    * @param cloudLon cloud drift in degrees (null hides clouds)
    */
   draw(buf: Uint32Array, w: number, h: number, view: View, opts: PlanetDrawOptions): void {
-    const { cloudLon, reveal = 1, clearings = null, highContrastCoast = false } = opts;
+    const { cloudLon, reveal = 1, clearings = null, highContrastCoast = false, detail = null, now = 0 } = opts;
     const { cx, cy, r } = view;
+    const useDetail = Boolean(detail && detail.activeZoom > 0);
+    const exact = useDetail || r >= 160;
     // Pick the map level: full detail only once it's needed (> ~4 texels per pixel is just speckle).
     const full = this.map;
     const texelsPerPx = full ? full.width / (2 * Math.PI * r) : 1;
@@ -255,8 +289,9 @@ export class PlanetRenderer {
     // almost linearly along a row. Do the exact sphere maths every SPAN pixels
     // and interpolate between (several times cheaper); near the limb, the
     // poles or the antimeridian it falls back to every pixel.
-    const SPAN = r >= 160 ? 8 : 1;
+    const SPAN = r >= 100_000 ? 32 : r >= 4000 ? 16 : r >= 160 ? 8 : 1;
     const LIMB = 0.91; // r² limit for interpolated spans (nz > 0.3)
+    const detailN = useDetail ? 1 << detail!.activeZoom : 0;
 
     for (let y = y0; y <= y1; y++) {
       const ny = -(y + 0.5 - cy) * invR;
@@ -268,6 +303,8 @@ export class PlanetRenderer {
       let du = 0;
       let vA = 0;
       let dv = 0;
+      let myA = 0;
+      let dmy = 0;
       let lA = 0;
       let dl = 0;
       let haveB = false; // SB already holds the exact values at spanEnd
@@ -276,6 +313,7 @@ export class PlanetRenderer {
         const d = BAYER4[bayerRow | (x & 3)]!;
         let u: number;
         let v: number;
+        let my = 0;
         let lightN: number;
         if (x >= spanEnd && x >= retryAt && SPAN > 1 && x + SPAN <= x1 + 1) {
           // try to start a new span [x, x + SPAN)
@@ -285,8 +323,8 @@ export class PlanetRenderer {
           const r2B = nxB * nxB + ny * ny;
           if (r2A < LIMB && r2B < LIMB) {
             if (haveB && x === spanEnd) SA.set(SB);
-            else sphereAt(nxA, ny, r2A, ROT, SA);
-            sphereAt(nxB, ny, r2B, ROT, SB);
+            else sphereAt(nxA, ny, r2A, ROT, SA, exact);
+            sphereAt(nxB, ny, r2B, ROT, SB, exact);
             let dU = SB[0]! - SA[0]!;
             if (dU > 0.5) dU -= 1;
             else if (dU < -0.5) dU += 1;
@@ -298,10 +336,50 @@ export class PlanetRenderer {
               uA = SA[0]!;
               vA = SA[1]!;
               lA = SA[2]!;
+              myA = SA[3]!;
               du = dU / SPAN;
               dv = dV / SPAN;
               dl = (SB[2]! - lA) / SPAN;
+              dmy = (SB[3]! - myA) / SPAN;
               haveB = true;
+              // Fast path: whole span sits inside one settled detail tile with no clouds/dissolve.
+              if (useDetail && !clouds && reveal >= 1) {
+                const uEnd = uA + du * (SPAN - 1);
+                const myEnd = myA + dmy * (SPAN - 1);
+                if (uA >= 0 && uA < 1 && uEnd >= 0 && uEnd < 1 && myA >= 0 && myA < 1 && myEnd >= 0 && myEnd < 1) {
+                  const tx0 = (uA * detailN) | 0;
+                  const ty0 = (myA * detailN) | 0;
+                  if (tx0 === ((uEnd * detailN) | 0) && ty0 === ((myEnd * detailN) | 0)) {
+                    const tileData = detail!.getSettledTile(tx0, ty0, now);
+                    if (tileData) {
+                      let fx = (uA * detailN - tx0) * 256;
+                      let fy = (myA * detailN - ty0) * 256;
+                      const dfx = du * detailN * 256;
+                      const dfy = dmy * detailN * 256;
+                      let ln = lA;
+                      let ok = true;
+                      for (let k = 0; k < SPAN; k++, fx += dfx, fy += dfy, ln += dl) {
+                        const px = fx < 0 ? 0 : fx >= 256 ? 255 : fx | 0;
+                        const py = fy < 0 ? 0 : fy >= 256 ? 255 : fy | 0;
+                        const texel = tileData[(py << 8) | px]!;
+                        const mat = texel & 31;
+                        if (mat === BIOME.deep) {
+                          ok = false;
+                          break;
+                        }
+                        const db = BAYER4[bayerRow | ((x + k) & 3)]!;
+                        const rl = ln + RELIEF_BIAS[texel >> 5]! + (db - 0.5) * DITHER;
+                        const lv = rl > T_LIT ? 2 : rl > T_SHADE ? 1 : 0;
+                        buf[row + x + k] = DETAIL_FLAT[mat * 3 + lv]!;
+                      }
+                      if (ok) {
+                        x += SPAN - 1;
+                        continue;
+                      }
+                    }
+                  }
+                }
+              }
             } else {
               haveB = false;
               retryAt = x + SPAN;
@@ -318,6 +396,7 @@ export class PlanetRenderer {
           if (u < 0) u += 1;
           else if (u >= 1) u -= 1;
           v = vA + dv * i;
+          my = myA + dmy * i;
           lightN = lA + dl * i;
         } else {
           const nx = (x + 0.5 - cx) * invR;
@@ -332,11 +411,12 @@ export class PlanetRenderer {
             }
             continue;
           }
-          sphereAt(nx, ny, r2, ROT, SA);
+          sphereAt(nx, ny, r2, ROT, SA, exact);
           haveB = false;
           u = SA[0]!;
           v = SA[1]!;
           lightN = SA[2]!;
+          my = SA[3]!;
         }
 
         const light = lightN + (d - 0.5) * DITHER;
@@ -354,6 +434,27 @@ export class PlanetRenderer {
               buf[row + x] = CLOUD[level]!;
               continue;
             }
+          }
+        }
+        if (useDetail) {
+          const texel = detail!.sample(u, my, d, now);
+          if (texel >= 0) {
+            let mat = texel & 31;
+            // Match sea depth (shallow shelf vs deep ocean) and sea ice from earth-biomes.bin.
+            if (mat === BIOME.deep && data) {
+              let btx = (u * mw) | 0;
+              if (btx >= mw) btx -= mw;
+              else if (btx < 0) btx += mw;
+              let bty = (v * mh) | 0;
+              if (bty >= mh) bty = mh - 1;
+              else if (bty < 0) bty = 0;
+              const coarse = data[bty * mw + btx]!;
+              if (coarse === BIOME.shallow || coarse === BIOME.ice) mat = coarse;
+            }
+            const relLight = lightN + RELIEF_BIAS[texel >> 5]! + (d - 0.5) * DITHER;
+            const relLevel = relLight > T_LIT ? 2 : relLight > T_SHADE ? 1 : 0;
+            buf[row + x] = DETAIL_FLAT[mat * 3 + relLevel]!;
+            continue;
           }
         }
         let biome: number = BIOME.deep;
@@ -391,7 +492,7 @@ export class PlanetRenderer {
       }
     }
 
-    if (reveal >= 1 && this.borders) {
+    if (reveal >= 1 && this.borders && !useDetail) {
       this.drawBorders(buf, w, h, view, sp, cp, sl, cl);
     }
   }
