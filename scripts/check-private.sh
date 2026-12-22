@@ -14,7 +14,9 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-grep '[^[:space:]]' "$list" >"$tmp/words"
+# Entries of 4 characters or fewer match whole words only, longer ones anywhere.
+grep '[^[:space:]]' "$list" | awk -v s="$tmp/short" -v l="$tmp/words" '{ print > (length($0) <= 4 ? s : l) }'
+touch "$tmp/short" "$tmp/words"
 
 # Private IPv4 ranges, Tailscale names and home paths.
 shapes='(?<![0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2,3}(?![0-9.])|[a-z0-9-]+\.ts\.net|/home/(?!node\b)[a-z]+/'
@@ -24,7 +26,11 @@ media_ok='^(server/test/fixtures|docs/media|web/public)/'
 status=0
 
 scan() { # <file> <label>
-    if grep -a -i -F -n -f "$tmp/words" -- "$1" >"$tmp/hits"; then
+    {
+        grep -a -i -F -n -f "$tmp/words" -- "$1" || true
+        grep -a -i -w -F -n -f "$tmp/short" -- "$1" || true
+    } >"$tmp/hits"
+    if [ -s "$tmp/hits" ]; then
         echo "private scan: private word in $2:" >&2
         cut -c1-160 "$tmp/hits" >&2
         status=1
