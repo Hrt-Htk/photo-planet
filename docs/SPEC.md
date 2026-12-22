@@ -248,6 +248,15 @@ deliberately differs. Revisit any of them freely.
   get separate pins (Kyoto and Osaka; Tokyo and Yokohama). Wheel and pinch zoom
   towards the pointer, keeping the spot under it in place, like Google Earth.
   Idle spin and arrow-key nudges slow down in proportion as you zoom in.
+- **Detailed map tiles (optional).** If `DATA_DIR/maps/world.pmtiles` is
+  present (reported by `/api/config` and served from `/maps/:name` with HTTP
+  Range support and 1-day caching), a Web Worker rasterises Protomaps vector
+  tiles (plus optional `detail.pmtiles` up to z15 and `terrain.pmtiles` DEM
+  slope relief) into 256×256 palette-indexed texels on demand. Above a planet
+  radius of 1100 art px, the renderer switches smoothly from Natural Earth to
+  vector tiles and town/village labels extracted from the tiles, capping zoom
+  outside the detail box so world tiles stay sharp. Without `world.pmtiles`,
+  no worker is started and behaviour is unchanged.
 - **Clouds** thin out (ordered dither) as you zoom in, gone by a radius of
   ~560 art px, as if you've dropped below them. By default they also part
   around places with photos: a ground-fixed clearing ~4° across with a

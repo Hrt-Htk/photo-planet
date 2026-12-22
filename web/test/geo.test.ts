@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UnwrappedLon, angleBetween, clusterItems, fastAtan2, lonDelta, project, unproject, wrapLon, type View } from '../src/planet/geo';
+import { UnwrappedLon, angleBetween, clusterItems, enclosingCircle, fastAtan2, lonDelta, project, unproject, wrapLon, type View } from '../src/planet/geo';
 import { BIOME, decodeRle, encodeRle } from '../src/planet/earth-format';
 
 const view: View = { lat: 30, lon: -20, cx: 100, cy: 80, r: 60 };
@@ -157,5 +157,21 @@ describe('earth map format', () => {
     const out = decodeRle(encodeRle(data, 40, 25));
     expect(out).toMatchObject({ width: 40, height: 25 });
     expect([...out.data]).toEqual([...data]);
+  });
+});
+
+describe('enclosingCircle', () => {
+  it('centres between two points', () => {
+    const c = enclosingCircle([{ lat: 10, lon: 20 }, { lat: 10.2, lon: 20 }]);
+    expect(c.lat).toBeCloseTo(10.1, 2);
+    expect(c.deg).toBeCloseTo(0.1, 2);
+  });
+  it('is not pulled towards a crowd, and works across the date line', () => {
+    const c = enclosingCircle([{ lat: 0, lon: 170 }, { lat: 0, lon: 170.1 }, { lat: 0, lon: 170.2 }, { lat: 0, lon: -170 }]);
+    expect(Math.abs(lonDelta(c.lon, 180))).toBeLessThan(0.1);
+    expect(c.deg).toBeCloseTo(10, 1);
+  });
+  it('has no size for a single point', () => {
+    expect(enclosingCircle([{ lat: 48.86, lon: 2.35 }]).deg).toBeCloseTo(0);
   });
 });

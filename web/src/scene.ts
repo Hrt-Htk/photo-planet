@@ -1,5 +1,6 @@
 import { attachInput } from './input';
 import { motion } from './motion';
+import type { DetailTileLayer } from './planet/detail-tiles';
 import { loadBiomes, loadBorders } from './planet/earth';
 import { PlanetControl } from './planet/control';
 import { lonDelta, unproject, UnwrappedLon, type View } from './planet/geo';
@@ -15,12 +16,21 @@ const CLOUD_SPEED = 0.8; // deg/s, relative to the ground
  */
 const MAX_RADIUS = 4800;
 
+export interface SceneOptions {
+  maxRadius?: number;
+  detailTiles?: DetailTileLayer | null;
+}
+
 /** Owns the canvas and the frame loop: sky, planet and (later) pins. */
 export class Scene {
   readonly px: PixelCanvas;
   readonly control = new PlanetControl();
   readonly pins = new PinLayer();
+  maxRadius: number;
+  detailTiles: DetailTileLayer | null;
   private stars = new Starfield();
+  private starsW = 0;
+  private starsH = 0;
   private planet = new PlanetRenderer();
   private lastFrame = 0;
   /** 0 → 1 once the map has loaded: the planet dithers in. */
@@ -42,12 +52,15 @@ export class Scene {
   view: View = { lat: 0, lon: 0, cx: 0, cy: 0, r: 10 };
   onTap: ((x: number, y: number) => void) | null = null;
   onHover: ((x: number, y: number) => void) | null = null;
-  onFrame: ((view: View) => void) | null = null;
+  onFrame: ((view: View, frameMs: number) => void) | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, opts: SceneOptions = {}) {
+    this.maxRadius = opts.maxRadius ?? MAX_RADIUS;
+    this.detailTiles = opts.detailTiles ?? null;
+    if (this.detailTiles) this.detailTiles.onUpdate = () => this.invalidate();
+    this.control.maxZoomFor = (lat, lon) => Math.max(3.4, this.maxRadiusFor(lat, lon) / this.baseRadius());
     this.px = new PixelCanvas(canvas);
     this.px.onResize = () => {
-      this.stars.resize(this.px.width, this.px.height);
       this.dirty = true;
     };
     this.px.onResize();
@@ -90,6 +103,16 @@ export class Scene {
     this.dirty = true;
   }
 
+  setDetailTiles(detail: DetailTileLayer | null): void {
+    this.detailTiles = detail;
+    if (detail) detail.onUpdate = () => this.invalidate();
+    this.dirty = true;
+  }
+
+  private maxRadiusFor(lat: number, lon: number): number {
+    return this.detailTiles ? this.detailTiles.maxRadiusAt(lat, lon, this.maxRadius) : this.maxRadius;
+  }
+
   invalidate(): void {
     this.dirty = true;
   }
@@ -123,11 +146,19 @@ export class Scene {
     this.lastFrame = now;
     const reduced = motion.reduced;
 
-    this.control.maxZoom = Math.max(3.4, MAX_RADIUS / this.baseRadius());
     this.control.update(dt, reduced, this.forceIdle);
+    this.control.maxZoom = Math.max(3.4, this.maxRadiusFor(this.control.lat, this.control.lon) / this.baseRadius());
+    // If the camera panned out of the detail region while zoomed deep, ease zoom back to the world limit.
+    if (!this.control.isDragging && !this.control.isFlying && this.control.zoom > this.control.maxZoom) {
+      const nextZ = reduced
+        ? this.control.maxZoom
+        : this.control.zoom * (this.control.maxZoom / this.control.zoom) ** Math.min(1, dt * 8);
+      this.control.setZoom(Math.abs(nextZ - this.control.maxZoom) < 0.01 ? this.control.maxZoom : nextZ);
+    }
     // Redraw for any orientation/zoom change, including ones made by input
     // handlers since the last frame (drags), not just by update().
     let changed = this.control.version !== this.drawnVersion;
+    if (this.detailTiles?.animating(now)) changed = true;
     if (this.mapReady && this.reveal < 1) {
       // stepped dissolve: 8 steps over ~0.6s
       this.reveal = reduced ? 1 : Math.min(1, this.reveal + dt / 0.6);
@@ -147,10 +178,11 @@ export class Scene {
     // Pixel art moves in steps: 30fps is plenty for idle drift and twinkles.
     // While being handled (dragged, flown, gliding) go full rate, even with
     // reduced motion: that's direct manipulation, not decoration.
-    const interval = this.control.handled ? 1000 / 60 - 2 : 1000 / 30 - 2;
+    const interval = this.control.handled || this.detailTiles?.animating(now) ? 1000 / 60 - 2 : 1000 / 30 - 2;
     const animateSky = !reduced || this.forceCloudDrift;
     if (!this.dirty && !changed && (!animateSky || now - this.lastDraw < 1000 / 30 - 2)) return;
     if (!this.dirty && now - this.lastDraw < interval) return;
+    const drawStart = performance.now();
     this.lastDraw = now;
     this.dirty = false;
     this.drawnVersion = this.control.version;
@@ -158,7 +190,22 @@ export class Scene {
     const t = now / 1000;
     this.view = this.computeView();
     const { buf, width: w, height: h } = this.px;
-    this.stars.draw(buf, t, this.skyLon.update(this.view.lon), this.view.lat, !reduced);
+    this.detailTiles?.update(this.view, w, h, now);
+    // Skip starfield work when the planet disc covers the entire viewport.
+    const rLim = (this.view.r - 2) ** 2;
+    const dx0 = this.view.cx;
+    const dx1 = w - this.view.cx;
+    const dy0 = this.view.cy;
+    const dy1 = h - this.view.cy;
+    const maxCorner2 = Math.max(dx0 * dx0, dx1 * dx1) + Math.max(dy0 * dy0, dy1 * dy1);
+    if (this.view.r < 16 || maxCorner2 >= rLim) {
+      if (this.starsW !== w || this.starsH !== h) {
+        this.stars.resize(w, h);
+        this.starsW = w;
+        this.starsH = h;
+      }
+      this.stars.draw(buf, t, this.skyLon.update(this.view.lon), this.view.lat, !reduced);
+    }
     const reveal = Math.ceil(this.reveal * 8) / 8;
     if (reveal > 0) {
       this.planet.draw(buf, w, h, this.view, {
@@ -166,10 +213,13 @@ export class Scene {
         reveal,
         clearings: this.clearings,
         highContrastCoast: this.highContrastCoast,
+        detail: this.detailTiles,
+        now,
       });
     }
     if (reveal >= 1) this.pins.draw(buf, w, h, this.view, t, !reduced);
-    this.onFrame?.(this.view);
     this.px.present();
+    const frameMs = performance.now() - drawStart;
+    this.onFrame?.(this.view, frameMs);
   }
 }

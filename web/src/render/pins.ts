@@ -66,7 +66,7 @@ export class PinLayer {
       const levelR = 2 ** (level / 4);
       this.prepared ??= prepareClusters(this.items);
       clusters = clusterItems(this.prepared, (9 / levelR) * (180 / Math.PI));
-      if (this.cache.size > 40) this.cache.clear();
+      if (this.cache.size > 80) this.cache.clear();
       this.cache.set(level, clusters);
     }
     return clusters;
@@ -76,7 +76,7 @@ export class PinLayer {
     const hits: PinHit[] = [];
     for (const cluster of this.clustersFor(view.r)) {
       const p = project(view, cluster.lat, cluster.lon);
-      if (p.z < 0.12) continue; // far side, or too close to the limb to read
+      if (p.z < 0.12 || p.x < -32 || p.x > w + 32 || p.y < -32 || p.y > h + 32) continue;
       hits.push({ cluster, x: Math.floor(p.x), y: Math.floor(p.y), w: 0, h: 0 });
     }
     // back to front: pins lower on screen are nearer the viewer

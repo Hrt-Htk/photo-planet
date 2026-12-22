@@ -5,6 +5,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: 'http://localhost:3000', ws: true },
       '/media': 'http://localhost:3000',
+      '/maps': 'http://localhost:3000',
     },
   },
 });

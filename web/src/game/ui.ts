@@ -1,6 +1,6 @@
 import { api } from '../api';
 import { motion } from '../motion';
-import { clamp, DEG, toVec } from '../planet/geo';
+import { clamp, DEG, enclosingCircle } from '../planet/geo';
 import type { Scene } from '../scene';
 import { h } from '../ui/dom';
 import type { OverlayState } from '../ui/globe-overlay';
@@ -36,6 +36,9 @@ export interface GameUiCallbacks {
 const CONFIRM_ARM_MS = 3500;
 /** Without a start time iOS shows a blank box instead of the first frame. */
 const videoSrc = (url: string): string => `${url}#t=0.001`;
+
+/** CSS px kept free around the pins on the result screen, for their name tags and the top buttons. */
+const REVEAL_MARGIN = { x: 60, y: 90, yPhone: 125 };
 
 export class GameUI {
   readonly hudTop: HTMLElement;
@@ -418,32 +421,20 @@ export class GameUI {
       }
     }
     if (pts.length === 0) return;
-    if (pts.length === 1) {
-      this.scene.control.flyTo(pts[0]!.lat, pts[0]!.lon, Math.min(this.franceZoom(), 3.2), 0.8);
-      return;
-    }
-    let sx = 0;
-    let sy = 0;
-    let sz = 0;
-    for (const p of pts) {
-      const [x, y, z] = toVec(p.lat, p.lon);
-      sx += x;
-      sy += y;
-      sz += z;
-    }
-    const len = Math.hypot(sx, sy, sz);
-    const cLat = len > 1e-6 ? Math.asin(clamp(sy / len, -1, 1)) / DEG : pts[0]!.lat;
-    const cLon = len > 1e-6 ? Math.atan2(sx, sz) / DEG : pts[0]!.lon;
-    const [cx, cy, cz] = toVec(cLat, cLon);
-    let maxDeg = 6;
-    for (const p of pts) {
-      const [x, y, z] = toVec(p.lat, p.lon);
-      const deg = Math.acos(clamp(cx * x + cy * y + cz * z, -1, 1)) / DEG;
-      if (deg > maxDeg) maxDeg = deg;
-    }
-    const span = clamp(maxDeg * 2.2, 8, 55);
-    const zoom = clamp(120 / span, 1.8, this.franceZoom());
-    this.scene.control.flyTo(cLat, cLon, zoom, 0.8);
+    const { lat, lon, deg } = enclosingCircle(pts);
+    // once the score panel is laid out: fit the circle in the part of the globe left free
+    requestAnimationFrame(() => {
+      if (this.screen !== 'reveal') return;
+      const { width, height, cssPx } = this.scene.px;
+      const off = this.computeGlobeOffset();
+      const room = Math.min(
+        width / 2 - Math.abs(off.x) - REVEAL_MARGIN.x / cssPx,
+        height / 2 - Math.abs(off.y) - (this.isPhone ? REVEAL_MARGIN.yPhone : REVEAL_MARGIN.y) / cssPx,
+      );
+      const spread = clamp(deg, pts.length === 1 ? 1.5 : 0.02, 90);
+      const radius = Math.max(20, room) / Math.sin(spread * DEG);
+      this.scene.control.flyTo(lat, lon, Math.max(1, radius / this.scene.baseRadius()), 0.8);
+    });
   }
 
   private async loadHistoryScores(mode: GameMode): Promise<void> {

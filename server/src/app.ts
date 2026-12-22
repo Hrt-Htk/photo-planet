@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
 import fastifyCompress from '@fastify/compress';
@@ -18,6 +18,8 @@ import { JobQueue } from './media/queue.js';
 import { MediaRepo } from './media/repo.js';
 import { mediaRoutes } from './routes/media.js';
 import { Storage } from './storage.js';
+
+const MAP_FILES = new Set(['world.pmtiles', 'detail.pmtiles', 'terrain.pmtiles']);
 
 export function buildApp(overrides: Partial<Config> = {}) {
   const config: Config = { ...envConfig, ...overrides };
@@ -119,17 +121,49 @@ export function buildApp(overrides: Partial<Config> = {}) {
 
   app.get('/api/health', async () => ({ ok: true, version: config.version }));
 
+  const hasMap = (name: string): boolean => {
+    try {
+      return statSync(path.join(storage.root, 'maps', name)).isFile();
+    } catch {
+      return false;
+    }
+  };
+
   app.get('/api/config', async (req) => ({
     title: config.planetTitle,
     authRequired: Boolean(config.appPassword),
     authenticated: req.authed,
     maxUploadMb: config.maxUploadMb,
     readOnly: config.readOnlyMode,
+    maps: {
+      world: hasMap('world.pmtiles'),
+      detail: hasMap('detail.pmtiles'),
+      terrain: hasMap('terrain.pmtiles'),
+    },
   }));
 
   app.register(async (scope) => mediaRoutes(scope, ctx));
   app.register(async (scope) => {
     registerGame(scope, ctx);
+  });
+
+  // Optional vector/terrain PMTiles under DATA_DIR/maps with HTTP Range support.
+  app.get<{ Params: { name: string } }>('/maps/:name', async (req, reply) => {
+    const { name } = req.params;
+    if (!MAP_FILES.has(name)) {
+      return reply.code(404).send({ error: 'introuvable' });
+    }
+    const mapsDir = path.join(storage.root, 'maps');
+    const target = path.join(mapsDir, name);
+    try {
+      if (!statSync(target).isFile()) return reply.code(404).send({ error: 'introuvable' });
+    } catch {
+      return reply.code(404).send({ error: 'introuvable' });
+    }
+    return reply
+      .type('application/octet-stream')
+      .header('cache-control', 'public, max-age=86400, must-revalidate')
+      .sendFile(`maps/${name}`, storage.root, { cacheControl: false });
   });
 
   const indexFile = path.join(config.webDist, 'index.html');
