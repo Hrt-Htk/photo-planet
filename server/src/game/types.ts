@@ -68,7 +68,14 @@ export interface PublicPlayer {
   score: number;
   submitted: boolean;
   ready: boolean;
+  votedSkip: boolean;
+  excluded: boolean;
   waitingNextRound: boolean;
+}
+
+export interface YearRange {
+  min: number;
+  max: number;
 }
 
 export interface GameScoreRow {
@@ -119,6 +126,7 @@ export type ServerMessage =
       settings: GameSettings;
       round: number;
       totalRounds: number;
+      yearRange: YearRange;
       players: PublicPlayer[];
       availableColors: string[];
     }
@@ -135,10 +143,16 @@ export type ServerMessage =
       playerId: string;
     }
   | {
+      type: 'skip_vote';
+      playerId: string;
+      voted: boolean;
+    }
+  | {
       type: 'round_reveal';
       round: number;
       totalRounds: number;
       mode: GameMode;
+      kind: 'photo' | 'video';
       mediaUrl: string;
       answer: RoundAnswer;
       results: RoundPlayerResult[];
@@ -152,6 +166,9 @@ export type ServerMessage =
       mode: GameMode;
       rounds: number;
       standings: PlayerStanding[];
+    }
+  | {
+      type: 'pong';
     }
   | {
       type: 'error';

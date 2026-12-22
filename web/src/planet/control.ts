@@ -60,6 +60,8 @@ export class PlanetControl {
   private dragging = false;
   private flight: Flight | null = null;
   private samples: { t: number; dLat: number; dLon: number }[] = [];
+  /** The last press caught a fling or a fly-to: its tap means "stop", not "this spot". */
+  stoppedMotion = false;
   /** Upper zoom limit (set by the scene from the screen size). */
   maxZoom = MAX_ZOOM;
   /** When false (reduced motion, or a panel is open), no idle spin. */
@@ -88,6 +90,9 @@ export class PlanetControl {
   }
 
   startDrag(): void {
+    // anything slower than the idle drift counts as already still
+    const still = -IDLE_SPEED / Math.max(1, this.zoom);
+    this.stoppedMotion = this.flight !== null || Math.hypot(this.vLat, this.vLon) > still;
     this.touched = true;
     this.dragging = true;
     this.flight = null;
@@ -174,7 +179,7 @@ export class PlanetControl {
   }
 
   /** Advance by dt seconds. Returns true if anything changed. */
-  update(dt: number, reducedMotion: boolean): boolean {
+  update(dt: number, reducedMotion: boolean, forceIdle = false): boolean {
     dt = Math.min(dt, 0.1);
     const before = this.lat + this.lon * 1000 + this.zoom * 1e6;
     if (this.flight) {
@@ -195,7 +200,7 @@ export class PlanetControl {
       // ease the idle spin in and out rather than snapping
       // the same gentle drift on screen at any zoom: slower in degrees when zoomed in
       const idle = IDLE_SPEED / Math.max(1, this.zoom);
-      const target = this.idleEnabled && !reducedMotion && this.sinceTouch > IDLE_DELAY ? idle : 0;
+      const target = this.idleEnabled && (!reducedMotion || forceIdle) && this.sinceTouch > IDLE_DELAY ? idle : 0;
       this.idleSpeed += (target - this.idleSpeed) * Math.min(1, dt * 0.8);
       if (Math.abs(this.idleSpeed) < 0.001 && target === 0) this.idleSpeed = 0;
       this.lon = wrapLon(this.lon + (this.vLon + this.idleSpeed) * dt);

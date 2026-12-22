@@ -1,3 +1,5 @@
+import type { GameMode, GameScore, LobbySummary } from './game/types';
+
 export type Kind = 'photo' | 'video';
 export type Status = 'processing' | 'ready' | 'failed';
 
@@ -158,6 +160,12 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ password }),
     }).then((r) => json<{ ok: true }>(r)),
+  gameLobby: () => request('/api/game/lobby').then((r) => json<LobbySummary>(r)),
+  gameScores: (mode?: GameMode, limit = 10) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (mode) params.set('mode', mode);
+    return request(`/api/game/scores?${params}`).then((r) => json<{ scores: GameScore[] }>(r));
+  },
 };
 
 export interface UploadResult {

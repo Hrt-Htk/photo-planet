@@ -43,3 +43,54 @@ export function decodeRle(bytes: Uint8Array): { width: number; height: number; d
   }
   return { width, height, data };
 }
+
+/**
+ * Compact vector border format: "PPB1", u16 lineCount (LE), then for each
+ * polyline: u16 pointCount (LE) followed by (i16 lon*100, i16 lat*100) pairs.
+ */
+export function encodeBorders(lines: readonly (readonly [number, number][])[]): Uint8Array {
+  let totalPts = 0;
+  for (const line of lines) totalPts += line.length;
+  const buf = new ArrayBuffer(6 + lines.length * 2 + totalPts * 4);
+  const view = new DataView(buf);
+  const out = new Uint8Array(buf);
+  out[0] = 0x50;
+  out[1] = 0x50;
+  out[2] = 0x42;
+  out[3] = 0x31;
+  view.setUint16(4, lines.length, true);
+  let off = 6;
+  for (const line of lines) {
+    view.setUint16(off, line.length, true);
+    off += 2;
+    for (const [lon, lat] of line) {
+      view.setInt16(off, Math.round(lon * 100), true);
+      view.setInt16(off + 2, Math.round(lat * 100), true);
+      off += 4;
+    }
+  }
+  return out;
+}
+
+export function decodeBorders(bytes: Uint8Array): [number, number][][] {
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x50 || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
+    throw new Error('bad borders');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = view.getUint16(4, true);
+  const lines: [number, number][][] = [];
+  let off = 6;
+  for (let i = 0; i < count; i++) {
+    const n = view.getUint16(off, true);
+    off += 2;
+    const pts: [number, number][] = [];
+    for (let j = 0; j < n; j++) {
+      const lon = view.getInt16(off, true) / 100;
+      const lat = view.getInt16(off + 2, true) / 100;
+      pts.push([lon, lat]);
+      off += 4;
+    }
+    lines.push(pts);
+  }
+  return lines;
+}

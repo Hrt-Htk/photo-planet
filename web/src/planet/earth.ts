@@ -1,5 +1,6 @@
 import biomesUrl from './earth-biomes.bin?url';
-import { decodeRle } from './earth-format';
+import bordersUrl from './earth-borders.bin?url';
+import { decodeBorders, decodeRle } from './earth-format';
 
 export interface EarthMap {
   width: number;
@@ -14,3 +15,9 @@ async function load(url: string): Promise<EarthMap> {
 }
 
 export const loadBiomes = () => load(biomesUrl);
+
+export async function loadBorders(): Promise<[number, number][][]> {
+  const res = await fetch(bordersUrl);
+  if (!res.ok) throw new Error(`could not load ${bordersUrl}`);
+  return decodeBorders(new Uint8Array(await res.arrayBuffer()));
+}
