@@ -196,6 +196,7 @@ function eventCard(ev, progress, photoNotes) {
     more.textContent = all ? 'Show fewer' : `All ${ev.thumbs.length} photos`;
   };
   const more = button(`All ${ev.thumbs.length} photos`, () => showPhotos(!all));
+  more.className = 'show-all';
   more.hidden = ev.thumbs.length <= PREVIEW;
   const collapse = button('Collapse', () => {
     const closed = section.classList.toggle('collapsed');
@@ -276,6 +277,13 @@ function eventCard(ev, progress, photoNotes) {
 
 async function showEvents() {
   const { events, family, photos } = await api('/api/events');
+  // ?folder=<event key>&photos=320-418 opens one folder, optionally only those photos.
+  const link = new URLSearchParams(location.search);
+  const only = events.find((e) => e.eventKey === link.get('folder'));
+  if (only) {
+    const [from, to] = (link.get('photos') ?? `1-${only.thumbs.length}`).split('-').map(Number);
+    only.thumbs = only.thumbs.slice(from - 1, to ?? from);
+  }
   const done = new Set(events.filter((e) => e.confirmed !== undefined).map((e) => e.eventKey));
   const total = events.reduce((sum, e) => sum + e.count, 0);
   const progress = (ev) => {
@@ -294,7 +302,8 @@ async function showEvents() {
     } catch (err) { fail(err); }
   };
   const familyCard = el('section', {}, el('h2', { textContent: 'About the family' }), familyBox, el('div', { className: 'row' }, saveFamily));
-  $('#main').replaceChildren(familyCard, ...events.map((ev) => eventCard(ev, progress, photos)));
+  $('#main').replaceChildren(...(only ? [] : [familyCard]), ...(only ? [only] : events).map((ev) => eventCard(ev, progress, photos)));
+  if (only) $('#main .show-all')?.click();
   await showSuggestions();
 }
 
