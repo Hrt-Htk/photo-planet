@@ -11,7 +11,8 @@
     "places": "tsx scripts/make-places.ts",
     "extract-events": "tsx scripts/extract-events.ts",
     "import-nas": "tsx scripts/import-nas.ts",
-    "review": "tsx scripts/review.ts"
+    "review": "tsx scripts/review.ts",
+    "people": "tsx scripts/people.ts"
   },
   "dependencies": {
     "@fastify/compress": "^9.4.2",

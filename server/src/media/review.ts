@@ -14,6 +14,7 @@ import {
   readNotes,
   type EventPlacesFile,
   readDecisions,
+  readGamePeople,
   summarizeEvents,
   writeJsonAtomic,
 } from './nas.js';
@@ -210,7 +211,7 @@ export function reviewServer(opts: ReviewOptions): Server {
     const decisions = readDecisions(opts.dataDir);
     // "keep" only undoes our own exclusion; it never overrides the folder and event rules.
     if (decision === 'exclude' || decisions[id] === 'exclude') {
-      db.prepare('UPDATE media SET game_eligible = ? WHERE id = ?').run(decision === 'keep' ? 1 : 0, id);
+      db.prepare('UPDATE media SET game_eligible = ? WHERE id = ?').run(decision === 'keep' && (readGamePeople(opts.dataDir)?.has(id) ?? true) ? 1 : 0, id);
     }
     decisions[id] = decision;
     writeJsonAtomic(path.join(opts.dataDir, DECISIONS_FILE), decisions);

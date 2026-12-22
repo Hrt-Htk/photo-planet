@@ -168,6 +168,24 @@ describe('review page', () => {
     expect(row(ids[0]!).game_eligible).toBe(1);
   });
 
+  it('keeps items without a chosen person out of the game, while they stay in the library', async () => {
+    const file = path.join(storage.root, 'game-people.json');
+    writeFileSync(file, JSON.stringify({ ids: [ids[1]] }));
+    try {
+      await runImport();
+      expect(row(ids[0]!)).toMatchObject({ game_eligible: 0, status: 'ready' });
+      expect(row(ids[1]!).game_eligible).toBe(1);
+
+      await post('/api/decision', { id: ids[0], decision: 'exclude' });
+      await post('/api/decision', { id: ids[0], decision: 'keep' });
+      expect(row(ids[0]!).game_eligible).toBe(0);
+    } finally {
+      rmSync(file);
+    }
+    await runImport();
+    expect(row(ids[0]!).game_eligible).toBe(1);
+  });
+
   it('refuses foreign hosts, non-JSON posts and unknown items', async () => {
     const status = await new Promise((done) =>
       request(`${base}/api/events`, { headers: { host: 'evil.example' } }, (res) => done(res.statusCode)).end(),
