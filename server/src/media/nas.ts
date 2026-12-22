@@ -246,7 +246,9 @@ export function isUnsortedNoDate(newPath: string): boolean {
   return false;
 }
 
-export function isUnsortedDateExcluded(newPath: string): boolean {
+/** Files with a doubtful date stay out of the game, unless the owner set the event's year. */
+export function isUnsortedDateExcluded(newPath: string, eventYear?: number): boolean {
+  if (eventYear) return false;
   const segs = newPath.replace(/\\/g, '/').split('/').map((s) => s.toLowerCase());
   for (let i = 0; i < segs.length - 1; i++) {
     if (segs[i] === 'unsorted' && (segs[i + 1] === 'no-date' || segs[i + 1] === 'check-date')) {
@@ -1054,7 +1056,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
         if (thumbOk && dispOk) {
           const { eventKey, eventName } = extractEventInfo(r.old_path, r.new_path);
           const ev = eventMap.get(eventKey);
-          const excluded = isUnsortedDateExcluded(r.new_path) || decisions[existing.id] === 'exclude';
+          const excluded = isUnsortedDateExcluded(r.new_path, ev?.year) || decisions[existing.id] === 'exclude';
           const noDateFolder = isUnsortedNoDate(r.new_path);
           const exifLoc =
             existing.location_source === 'exif' && existing.lat !== null && existing.lon !== null
@@ -1125,7 +1127,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     const ext = path.posix.extname(rel).toLowerCase();
     const { eventKey, eventName } = extractEventInfo(row.old_path, row.new_path);
     const ev = eventMap.get(eventKey);
-    const excluded = isUnsortedDateExcluded(row.new_path) || decisions[id] === 'exclude';
+    const excluded = isUnsortedDateExcluded(row.new_path, ev?.year) || decisions[id] === 'exclude';
     const noDateFolder = isUnsortedNoDate(row.new_path);
 
     try {

@@ -591,6 +591,14 @@ describe('extractEvents and importNas', () => {
         game_eligible: 0,
       });
 
+      // Once the owner sets the event's year, the doubtful date no longer matters.
+      evCheck.year = 2015;
+      writeFileSync(eventPlacesPath, JSON.stringify(eventsDoc, null, 2));
+      await importNas({ mediaRoot, storage, db, manifestPath, eventPlacesPath, resume: true });
+      const p3WithYear = db.prepare('SELECT taken_at, game_eligible FROM media WHERE id = ?').get(p3.id) as Record<string, unknown>;
+      expect(p3WithYear.game_eligible).toBe(1);
+      expect(p3WithYear.taken_at).toMatch(/^2015/);
+
       const v1 = rows.find((r) => r.original_name === 'v1.avi')!;
       const v1After = db.prepare('SELECT * FROM media WHERE id = ?').get(v1.id) as Record<string, unknown>;
       expect(v1After).toMatchObject({
