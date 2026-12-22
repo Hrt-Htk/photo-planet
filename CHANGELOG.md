@@ -6,6 +6,9 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 
 ## [Unreleased]
 
+- Library import: an event can set its real `year`, used when its items have no date
+  or a date in another year.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added

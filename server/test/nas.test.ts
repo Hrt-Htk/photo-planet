@@ -789,6 +789,14 @@ describe('extractEvents and importNas', () => {
       takenAt: null,
       takenSubsec: null,
     });
+    // the event's year replaces a missing date or another year, and keeps a date within it
+    const yearOnly = { takenAt: '2007', takenSubsec: null };
+    expect(resolveTakenAt('', null, null, { noExifFallback: true, eventYear: 2007 })).toEqual(yearOnly);
+    expect(resolveTakenAt('2004-01-01', '2004-01-01T03:12:49', '5', { eventYear: 2007 })).toEqual(yearOnly);
+    expect(resolveTakenAt('2007-07-14', '2007-07-14T18:30:00', '123', { eventYear: 2007 })).toEqual({
+      takenAt: '2007-07-14T18:30:00',
+      takenSubsec: '123',
+    });
 
     expect(parseCliArgs(['--limit=5', '--kind=photo', '--resume'], { valueFlags: ['--limit', '--kind'], booleanFlags: ['--resume'] })).toEqual({
       values: { '--limit': '5', '--kind': 'photo' },
