@@ -96,7 +96,9 @@ def ask(ev, rows, own, family, confirmed):
         'Answer with JSON only: {"town": "nearest town, or empty", "country": "", "lat": 0.0, "lon": 0.0, '
         '"confidence": "low|medium|high", "findings": "one or two sentences: what you saw or used", '
         '"question": "one short question whose answer would settle the place, or empty"}. '
-        'Say "low" unless a note or something visible really identifies the place. '
+        'The right region is good enough. When a family note names a town, an area or a region, even hesitantly, '
+        'answer with a town there and say at least "medium"; if it names several, pick the main one. '
+        'Otherwise say "low" unless something visible really identifies the place. '
         'Write findings and question in the language of the family notes.')
     content.append({'type': 'text', 'text': '\n'.join(lines)})
     headers = {'content-type': 'application/json'}
@@ -126,7 +128,10 @@ def main():
             continue
         ev, rows, own, key = todo[0]  # one at a time, so new notes are picked up next
         try:
-            answer = ask(ev, rows, own, family, confirmed)
+            try:
+                answer = ask(ev, rows, own, family, confirmed)
+            except ValueError:  # now and then the reply is not valid JSON
+                answer = ask(ev, rows, own, family, confirmed)
         except urllib.error.HTTPError as e:
             print(f'model server said {e.code}', flush=True)
             time.sleep(60)

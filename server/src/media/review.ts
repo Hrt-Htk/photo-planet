@@ -73,7 +73,7 @@ export function reviewServer(opts: ReviewOptions): Server {
     if (!existsSync(file)) return { suggestions: {} };
     const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
     const suggestions = Object.fromEntries(
-      Object.entries(raw).map(([eventKey, s]) => {
+      Object.entries(raw).filter(([, s]) => !s.error).map(([eventKey, s]) => {
         const lat = Number(s.lat);
         const lon = Number(s.lon);
         const town = String(s.town ?? '');
