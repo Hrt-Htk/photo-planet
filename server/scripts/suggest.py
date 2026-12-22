@@ -8,7 +8,7 @@ looked at again when its notes change. Nothing is applied to the library.
 Env: DATA_DIR, LLM_URL (OpenAI-compatible chat completions), LLM_MODEL,
      optional LLM_API_KEY and WAKE_MAC (wake the model machine when unreachable).
 """
-import base64, collections, hashlib, io, json, os, socket, sqlite3, time, urllib.error, urllib.request
+import base64, collections, hashlib, io, json, os, socket, sqlite3, threading, time, urllib.error, urllib.request
 
 from PIL import Image
 
@@ -17,6 +17,7 @@ URL = os.environ['LLM_URL']
 MODEL = os.environ['LLM_MODEL']
 PHOTOS = 8
 OUT = os.path.join(DATA, 'suggestions.json')
+LOCK = threading.Lock()  # both lanes write the same file
 
 
 def load(name, default):
@@ -41,16 +42,24 @@ def jpeg(path):
     return 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()
 
 
+def is_waiting(t, results):
+    """Whether the owner asked for this event and has no answer to that yet."""
+    return t[4] > results.get(t[0]['eventKey'], {}).get('asked', 0)
+
+
 def pending(db, results):
-    """Undecided events whose notes changed since we last looked; noted and big ones first."""
+    """Events to look at: those the owner asked for, then unplaced ones whose notes changed."""
     events = load('event-places.json', {'events': []})['events']
     notes = load('review-notes.json', {'family': '', 'photos': {}})
+    requests = load('suggest-requests.json', {})
     confirmed = [f"{e['eventName']} ({', '.join(map(str, e['years']))}): {e['city']}, {e['country']}"
                  for e in events if e.get('confirmed')]
     todo = []
     for ev in events:
         # placed or left out; "don't know" (confirmed false, still in the game) is worth a try
-        if ev.get('confirmed') or (ev.get('confirmed') is False and ev.get('gameEligible') is False):
+        asked = requests.get(ev['eventKey'], 0)
+        waiting = asked > results.get(ev['eventKey'], {}).get('asked', 0)
+        if not waiting and (ev.get('confirmed') or (ev.get('confirmed') is False and ev.get('gameEligible') is False)):
             continue
         rows = db.execute(
             "select id, display_path, location_source, place_city, place_country from media "
@@ -60,8 +69,8 @@ def pending(db, results):
             continue
         own = {r[0]: notes['photos'][r[0]] for r in rows if r[0] in notes['photos']}
         key = hashlib.sha256(json.dumps([notes['family'], ev.get('note'), own], sort_keys=True).encode()).hexdigest()
-        if results.get(ev['eventKey'], {}).get('key') != key:
-            todo.append((ev, rows, own, key))
+        if waiting or results.get(ev['eventKey'], {}).get('key') != key:
+            todo.append((ev, rows, own, key, asked))
     todo.sort(key=lambda t: (not (t[0].get('note') or t[2]), -t[0]['count']))
     return todo, notes['family'], confirmed
 
@@ -117,16 +126,18 @@ def wake(mac):
     s.close()
 
 
-def main():
+def work(asked_lane):
+    """One lane serves the owner's button at once, the other works through the rest."""
     db_file = os.path.join(DATA, 'photo-planet.db')
     while True:
         results = load('suggestions.json', {})
         with sqlite3.connect(f'file:{db_file}?mode=ro', uri=True) as db:
             todo, family, confirmed = pending(db, results)
+        todo = [t for t in todo if is_waiting(t, results) == asked_lane]
         if not todo:
-            time.sleep(30)
+            time.sleep(3)
             continue
-        ev, rows, own, key = todo[0]  # one at a time, so new notes are picked up next
+        ev, rows, own, key, asked = todo[0]  # one at a time, so new notes are picked up next
         try:
             try:
                 answer = ask(ev, rows, own, family, confirmed)
@@ -144,9 +155,18 @@ def main():
             continue
         except Exception as e:  # unreadable answer or photo: note it and move on
             answer = {'error': type(e).__name__}
-        results[ev['eventKey']] = {**answer, 'key': key}
-        save(results)
-        print(f'done, {len(todo) - 1} to go', flush=True)
+        with LOCK:
+            results = load('suggestions.json', {})
+            # don't overwrite a newer answer from the other lane
+            if results.get(ev['eventKey'], {}).get('asked', 0) <= asked:
+                results[ev['eventKey']] = {**answer, 'key': key, 'asked': asked}
+                save(results)
+        print('asked: done' if asked_lane else f'done, {len(todo) - 1} to go', flush=True)
+
+
+def main():
+    threading.Thread(target=work, args=(True,), daemon=True).start()
+    work(False)
 
 
 if __name__ == '__main__':

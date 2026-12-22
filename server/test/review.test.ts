@@ -135,6 +135,13 @@ describe('review page', () => {
     expect(suggestions.b).toMatchObject({ place: null, question: 'q' });
   });
 
+  it('queues an event for the model', async () => {
+    const eventKey = readEvents().events[0]!.eventKey;
+    const { asked } = (await (await post('/api/ask', { eventKey })).json()) as { asked: number };
+    expect(JSON.parse(readFileSync(path.join(dataDir, 'suggest-requests.json'), 'utf8'))).toEqual({ [eventKey]: asked });
+    expect((await post('/api/ask', { eventKey: 'nope' })).status).toBe(404);
+  });
+
   it('serves the display file', async () => {
     expect((await fetch(`${base}/view/${ids[0]}`)).headers.get('content-type')).toMatch(/^image\//);
     expect((await fetch(`${base}/view/nope`)).status).toBe(404);

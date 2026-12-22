@@ -73,7 +73,7 @@ export function reviewServer(opts: ReviewOptions): Server {
     if (!existsSync(file)) return { suggestions: {} };
     const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
     const suggestions = Object.fromEntries(
-      Object.entries(raw).filter(([, s]) => !s.error).map(([eventKey, s]) => {
+      Object.entries(raw).filter(([, s]) => !s.error || s.asked).map(([eventKey, s]) => {
         const lat = Number(s.lat);
         const lon = Number(s.lon);
         const town = String(s.town ?? '');
@@ -84,6 +84,8 @@ export function reviewServer(opts: ReviewOptions): Server {
         const place = near ? known : town && validLatLon(lat, lon) ? { name: town, country, lat, lon } : null;
         const sure = s.confidence === 'high' || s.confidence === 'medium';
         return [eventKey, {
+          asked: Number(s.asked ?? 0),
+          failed: Boolean(s.error),
           confidence: String(s.confidence ?? ''),
           findings: String(s.findings ?? ''),
           question: String(s.question ?? ''),
@@ -92,6 +94,20 @@ export function reviewServer(opts: ReviewOptions): Server {
       }),
     );
     return { suggestions };
+  }
+
+  // Put one event at the front of the model's queue.
+  function ask(body: { eventKey?: unknown }) {
+    const { eventKey } = body;
+    if (typeof eventKey !== 'string' || !readEvents().events.some((e) => e.eventKey === eventKey)) {
+      throw new HttpError(404, 'unknown event');
+    }
+    const file = path.join(opts.dataDir, 'suggest-requests.json');
+    const requests = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, number>) : {};
+    const asked = Date.now();
+    requests[eventKey] = asked;
+    writeJsonAtomic(file, requests);
+    return { asked };
   }
 
   function checkPlace(place: PlaceMatch) {
@@ -222,6 +238,7 @@ export function reviewServer(opts: ReviewOptions): Server {
       if (url.pathname === '/api/decision') return json(decide(body));
       if (url.pathname === '/api/photos') return json(savePhotos(body));
       if (url.pathname === '/api/family') return json(saveFamily(body));
+      if (url.pathname === '/api/ask') return json(ask(body));
     }
     throw new HttpError(404, 'not found');
   }

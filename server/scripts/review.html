@@ -201,6 +201,7 @@ function eventCard(ev, progress, photoNotes) {
     if (closed && all) showPhotos(false);
     if (closed) section.scrollIntoView({ block: 'nearest' });
   });
+  const askButton = el('button', { type: 'button', textContent: 'Ask the AI' });
   const section = el('section', {},
     el('div', { className: 'head' }, el('h2', { textContent: ev.eventName }), collapse),
     el('div', { className: 'muted info', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
@@ -209,16 +210,24 @@ function eventCard(ev, progress, photoNotes) {
     el('div', { className: 'row' }, more),
     selection,
     el('div', { className: 'row' }, noteBox),
-    el('div', { className: 'row' }, search, el('label', {}, home, ' home'), save),
+    el('div', { className: 'row' }, search, el('label', {}, home, ' home'), save, askButton),
     el('div', { className: 'row' }, useSuggestion, button("Don't know", () => send('unknown')), button('Leave out of game', () => send('leave-out'))),
   );
   describe();
   // What the model found; refreshed while the page is open.
   const ai = el('div', { className: 'ai info', hidden: true });
   where.after(ai);
+  let asked = 0; // when we last pressed the button, until its answer arrives
   section.showSuggestion = (s) => {
-    ai.hidden = !s || settled();
+    if (asked && (s?.asked ?? 0) < asked) return; // still waiting
+    const wanted = asked > 0;
+    if (wanted) { asked = 0; askButton.disabled = false; askButton.textContent = 'Ask the AI'; }
+    ai.hidden = !s || (settled() && !s.asked);
     if (!s) return;
+    if (s.failed) {
+      ai.replaceChildren(el('div', { textContent: 'The AI reply could not be read. Ask again.' }));
+      return;
+    }
     answered = true;
     describe();
     ai.replaceChildren(
@@ -227,6 +236,19 @@ function eventCard(ev, progress, photoNotes) {
       ...(s.question ? [el('div', { textContent: `Question: ${s.question} (answer in the note below)` })] : []),
       ...(s.place ? [button('Use this place', async () => { await send('place', s.place); ai.hidden = settled(); })] : []),
     );
+  };
+  askButton.onclick = async () => {
+    askButton.disabled = true;
+    askButton.textContent = 'AI is looking…';
+    try {
+      await send('note'); // so it reads what is in the box
+      ({ asked } = await api('/api/ask', { eventKey: ev.eventKey }));
+      const wait = setInterval(() => (asked ? showSuggestions().catch(fail) : clearInterval(wait)), 4000);
+    } catch (err) {
+      askButton.disabled = false;
+      askButton.textContent = 'Ask the AI';
+      fail(err);
+    }
   };
   section.dataset.key = ev.eventKey;
   return section;
