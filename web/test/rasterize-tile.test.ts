@@ -373,4 +373,98 @@ describe('rasterizeVectorTile', () => {
     expect(res.roadTexels / res.landTexels).toBeLessThanOrEqual(0.06);
     expect(res.maxRoadTier).toBe(0);
   });
+
+  it('keeps thin z8 river polygons continuous and draws z11 canals 1px wide', () => {
+    const mvt8 = buildMvt([
+      {
+        name: 'earth',
+        features: [
+          {
+            type: 3,
+            props: { kind: 'earth' },
+            geom: encodeRings([
+              [
+                [0, 0],
+                [4096, 0],
+                [4096, 4096],
+                [0, 4096],
+              ],
+            ]),
+          },
+        ],
+      },
+      {
+        name: 'water',
+        features: [
+          {
+            type: 3,
+            props: { kind: 'water', kind_detail: 'river' },
+            // Diagonal ribbon only ~0.3 texels wide (6 tile units wide in 4096 extent).
+            geom: encodeRings([
+              [
+                [512, 512],
+                [3584, 3584],
+                [3590, 3584],
+                [518, 512],
+              ],
+            ]),
+          },
+        ],
+      },
+    ]);
+    const res8 = rasterizeVectorTile(mvt8, 8, 131, 93, null);
+    let waterPx = 0;
+    let isolated = 0;
+    for (let y = 32; y < 224; y++) {
+      for (let x = 32; x < 224; x++) {
+        if ((res8.data[y * TILE_SIZE + x]! & 31) !== MAT.lake) continue;
+        waterPx++;
+        let neighbors = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if ((dx || dy) && (res8.data[(y + dy) * TILE_SIZE + (x + dx)]! & 31) === MAT.lake) neighbors++;
+          }
+        }
+        if (neighbors === 0) isolated++;
+      }
+    }
+    expect(waterPx).toBeGreaterThan(180);
+    expect(isolated).toBe(0);
+
+    const mvt11 = buildMvt([
+      {
+        name: 'earth',
+        features: [
+          {
+            type: 3,
+            props: { kind: 'earth' },
+            geom: encodeRings([
+              [
+                [0, 0],
+                [4096, 0],
+                [4096, 4096],
+                [0, 4096],
+              ],
+            ]),
+          },
+        ],
+      },
+      {
+        name: 'water',
+        features: [
+          {
+            type: 2,
+            props: { kind: 'canal' },
+            geom: encodeLine([
+              [0, 2048],
+              [4096, 2048],
+            ]),
+          },
+        ],
+      },
+    ]);
+    const res11 = rasterizeVectorTile(mvt11, 11, 1051, 745, null);
+    expect(res11.data[128 * TILE_SIZE + 128]! & 31).toBe(MAT.lake);
+    expect(res11.data[129 * TILE_SIZE + 128]! & 31).toBe(MAT.grass);
+  });
 });

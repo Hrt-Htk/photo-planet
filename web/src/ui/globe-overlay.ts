@@ -1,5 +1,8 @@
 import { CITIES } from '../planet/cities';
+import type { DetailTileLayer } from '../planet/detail-tiles';
 import { clamp, DEG, project, toVec, type View } from '../planet/geo';
+import type { PlaceLabel } from '../planet/rasterize-tile';
+import type { PinHit } from '../render/pins';
 
 interface Box {
   x1: number;
@@ -32,6 +35,8 @@ export interface OverlayState {
   bottomInset?: number;
   topInset?: number;
   rightPanelWidth?: number;
+  detail?: DetailTileLayer | null;
+  explorerPins?: readonly PinHit[];
 }
 
 const PIN_SPRITE = ['.ooo.', 'oPPPo', 'oPLPo', 'oPPPo', '.oPo.', '..o..'] as const;
@@ -91,7 +96,7 @@ export class GlobeOverlay {
     this.pinLayer.className = 'pin-layer-dom';
     this.layer.append(this.pinLayer);
 
-    this.cityPool = Array.from({ length: 10 }, () => {
+    this.cityPool = Array.from({ length: 12 }, () => {
       const el = document.createElement('span');
       el.className = 'city-label';
       el.hidden = true;
@@ -103,10 +108,30 @@ export class GlobeOverlay {
   }
 
   render(view: View, cssPx: number, state: OverlayState): void {
-    this.pinLayer.replaceChildren();
-    this.arcSvg.replaceChildren();
-
+    // Measure DOM obstacle boxes before mutating overlay nodes to avoid forced layout thrashing.
     const occupied: Box[] = [];
+    const viewW = this.layer.clientWidth || window.innerWidth;
+    const viewH = this.layer.clientHeight || window.innerHeight;
+    if (state.showCities && !state.hideCitiesReason) {
+      for (const selector of ['.zoom-hud', '.corner-thumb', '.map-credit']) {
+        const node = document.querySelector<HTMLElement>(selector);
+        if (node && !node.hidden) {
+          const rect = node.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            occupied.push({
+              x1: rect.left - 6,
+              y1: rect.top - 6,
+              x2: rect.right + 6,
+              y2: rect.bottom + 6,
+            });
+          }
+        }
+      }
+    }
+
+    if (this.pinLayer.hasChildNodes()) this.pinLayer.replaceChildren();
+    if (this.arcSvg.hasChildNodes()) this.arcSvg.replaceChildren();
+
     const reservePin = (cx: number, cy: number, w: number, h: number) => {
       occupied.push({ x1: cx - w / 2, y1: cy - h, x2: cx + w / 2, y2: cy + 4 });
     };
@@ -163,10 +188,10 @@ export class GlobeOverlay {
             let px: number;
             let py: number;
             let pz: number;
-            if (omega < 0.001) {
-              px = tX;
-              py = tY;
-              pz = tZ;
+            if (omega < 1e-6) {
+              px = (1 - frac) * gX + frac * tX;
+              py = (1 - frac) * gY + frac * tY;
+              pz = (1 - frac) * gZ + frac * tZ;
             } else {
               const s0 = Math.sin((1 - frac) * omega) / Math.sin(omega);
               const s1 = Math.sin(frac * omega) / Math.sin(omega);
@@ -223,56 +248,88 @@ export class GlobeOverlay {
     }
 
     if (!state.showCities || state.hideCitiesReason) {
-      for (const el of this.cityPool) el.hidden = true;
+      for (const el of this.cityPool) {
+        if (!el.hidden) el.hidden = true;
+      }
       return;
     }
 
-    const viewW = this.layer.clientWidth || window.innerWidth;
-    const viewH = this.layer.clientHeight || window.innerHeight;
-    const tierLimit = view.r >= 250 ? 3 : view.r >= 130 ? 2 : 1;
-    const maxLabels = state.isPhone ? 5 : 9;
+    if (state.explorerPins) {
+      for (const hit of state.explorerPins) {
+        const px = hit.x * cssPx;
+        const py = hit.y * cssPx;
+        occupied.push({ x1: px - 14, y1: py - 30, x2: px + 14, y2: py + 6 });
+      }
+    }
 
     const leftBound = state.isPhone ? 34 : 52;
     const rightBound = viewW - (state.isPhone ? 34 : 52) - (state.rightPanelWidth ? state.rightPanelWidth + 24 : 0);
     const topBound = state.topInset ?? (state.isPhone ? 56 : 62);
     const bottomBound = viewH - (state.bottomInset ?? 28);
 
-    for (const selector of ['.zoom-hud', '.corner-thumb']) {
-      const node = document.querySelector(selector);
-      if (node && !(node as HTMLElement).hidden) {
-        const rect = node.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          occupied.push({
-            x1: rect.left - 6,
-            y1: rect.top - 6,
-            x2: rect.right + 6,
-            y2: rect.bottom + 6,
-          });
-        }
+    const detail = state.detail;
+    const useTilePlaces = Boolean(detail && detail.activeZoom > 0 && detail.hasLoadedData);
+    const maxLabels = useTilePlaces ? (state.isPhone ? 6 : 12) : state.isPhone ? 5 : 9;
+
+    type Candidate = { name: string; tier: 1 | 2 | 3; sx: number; sy: number; z: number; rank: number };
+    const candidates: Candidate[] = [];
+
+    if (useTilePlaces) {
+      const z = detail!.activeZoom;
+      const list: PlaceLabel[] = [];
+      for (const p of detail!.getPlaces()) {
+        if (p.minZoom <= z + 1) list.push(p);
       }
-    }
-
-    const centerX = view.cx * cssPx;
-    const centerY = view.cy * cssPx;
-
-    const candidates = CITIES.filter((c) => c.tier <= tierLimit)
-      .map((c) => {
+      for (const p of list) {
+        const pt = project(view, p.lat, p.lon);
+        if (pt.z < 0.25) continue;
+        const tier: 1 | 2 | 3 = p.kindDetail === 'city' ? 1 : p.kindDetail === 'town' ? 2 : 3;
+        const tierWeight = tier === 1 ? 200_000_000 : tier === 2 ? 10_000_000 : 0;
+        candidates.push({
+          name: p.name,
+          tier,
+          sx: pt.x * cssPx,
+          sy: pt.y * cssPx,
+          z: pt.z,
+          rank: tierWeight + p.population,
+        });
+      }
+    } else {
+      const tierLimit = view.r >= 250 ? 3 : view.r >= 130 ? 2 : 1;
+      const centerX = view.cx * cssPx;
+      const centerY = view.cy * cssPx;
+      for (const c of CITIES) {
+        if (c.tier > tierLimit) continue;
         const p = project(view, c.lat, c.lon);
+        if (p.z < 0.25) continue;
         const sx = p.x * cssPx;
         const sy = p.y * cssPx;
         const distPenalty = tierLimit === 3 ? Math.hypot(sx - centerX, sy - centerY) * 0.08 : 0;
-        const rank = c.prio - (tierLimit < 3 ? c.tier * 10 : 0) - distPenalty;
-        return { city: c, p, sx, sy, rank };
-      })
-      .sort((a, b) => b.rank - a.rank);
+        candidates.push({
+          name: c.name,
+          tier: c.tier,
+          sx,
+          sy,
+          z: p.z,
+          rank: c.prio - (tierLimit < 3 ? c.tier * 10 : 0) - distPenalty,
+        });
+      }
+    }
+
+    candidates.sort((a, b) => b.rank - a.rank);
 
     let count = 0;
+    const panelRightEdge = viewW - 8 - (state.rightPanelWidth ? state.rightPanelWidth + 12 : 0);
     for (const cand of candidates) {
       if (count >= maxLabels || count >= this.cityPool.length) break;
-      const { city, p, sx, sy } = cand;
-      if (p.z < 0.25 || sx < leftBound || sx > rightBound || sy < topBound || sy > bottomBound) continue;
-      const bw = city.name.length * (state.isPhone ? 6.8 : 7.5) + 14;
+      const { sx, sy } = cand;
+      const bw = cand.name.length * (state.isPhone ? 6.8 : (useTilePlaces ? 7.6 : 7.5)) + 14;
       const bh = state.isPhone ? 20 : 22;
+      if (useTilePlaces) {
+        if (sx - bw / 2 < 8 || sx + bw / 2 > panelRightEdge || sy < topBound || sy > bottomBound) continue;
+      } else {
+        if (sx < leftBound || sx > rightBound || sy < topBound || sy > bottomBound) continue;
+      }
       const box: Box = {
         x1: sx - bw / 2 - 4,
         y1: sy - bh / 2 - 4,
@@ -281,16 +338,21 @@ export class GlobeOverlay {
       };
       if (occupied.some((b) => overlaps(box, b))) continue;
       occupied.push(box);
+
       const el = this.cityPool[count++]!;
-      el.hidden = false;
-      el.className = `city-label tier${city.tier}`;
-      el.style.left = `${sx}px`;
-      el.style.top = `${sy}px`;
-      el.textContent = city.name;
+      const cls = `city-label tier${cand.tier}`;
+      const leftStr = `${Math.round(sx)}px`;
+      const topStr = `${Math.round(sy)}px`;
+      if (el.hidden) el.hidden = false;
+      if (el.className !== cls) el.className = cls;
+      if (el.style.left !== leftStr) el.style.left = leftStr;
+      if (el.style.top !== topStr) el.style.top = topStr;
+      if (el.textContent !== cand.name) el.textContent = cand.name;
     }
 
     for (let i = count; i < this.cityPool.length; i++) {
-      this.cityPool[i]!.hidden = true;
+      const el = this.cityPool[i]!;
+      if (!el.hidden) el.hidden = true;
     }
   }
 }

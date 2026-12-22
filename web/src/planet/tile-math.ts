@@ -4,6 +4,7 @@ export const TILE_SIZE = 256;
 export const MIN_DETAIL_ZOOM = 6;
 export const MAX_DETAIL_ZOOM = 15;
 export const DETAIL_MIN_RADIUS = 1100;
+export const MAX_DETAIL_RADIUS = 1_300_000;
 export const EARTH_RADIUS_M = 6_371_000;
 const MAX_MERCATOR_LAT = 85.05112878;
 
@@ -73,6 +74,12 @@ export function desiredZoom(r: number, lat: number): number {
   const cos = Math.max(0.1, Math.cos(lat * DEG));
   const ideal = Math.log2((r * 2 * Math.PI * cos * 1.25) / TILE_SIZE);
   return clamp(Math.round(ideal), MIN_DETAIL_ZOOM, MAX_DETAIL_ZOOM);
+}
+
+/** Planet radius (art px) matching a fractional tile zoom level `z` at `lat`. */
+export function radiusForZoom(z: number, lat: number): number {
+  const cos = Math.max(0.1, Math.cos(lat * DEG));
+  return (TILE_SIZE * 2 ** z) / (2 * Math.PI * cos * 1.25);
 }
 
 /**

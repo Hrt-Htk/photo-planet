@@ -50,6 +50,11 @@ export interface AppConfig {
   authenticated: boolean;
   maxUploadMb: number;
   readOnly: boolean;
+  maps?: {
+    world: boolean;
+    detail: boolean;
+    terrain: boolean;
+  };
 }
 
 export class HttpError extends Error {

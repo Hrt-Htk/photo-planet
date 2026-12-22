@@ -19,6 +19,8 @@ import { MediaRepo } from './media/repo.js';
 import { mediaRoutes } from './routes/media.js';
 import { Storage } from './storage.js';
 
+const MAP_FILES = new Set(['world.pmtiles', 'detail.pmtiles', 'terrain.pmtiles']);
+
 export function buildApp(overrides: Partial<Config> = {}) {
   const config: Config = { ...envConfig, ...overrides };
   const app = Fastify({
@@ -119,12 +121,25 @@ export function buildApp(overrides: Partial<Config> = {}) {
 
   app.get('/api/health', async () => ({ ok: true, version: config.version }));
 
+  const hasMap = (name: string): boolean => {
+    try {
+      return statSync(path.join(storage.root, 'maps', name)).isFile();
+    } catch {
+      return false;
+    }
+  };
+
   app.get('/api/config', async (req) => ({
     title: config.planetTitle,
     authRequired: Boolean(config.appPassword),
     authenticated: req.authed,
     maxUploadMb: config.maxUploadMb,
     readOnly: config.readOnlyMode,
+    maps: {
+      world: hasMap('world.pmtiles'),
+      detail: hasMap('detail.pmtiles'),
+      terrain: hasMap('terrain.pmtiles'),
+    },
   }));
 
   app.register(async (scope) => mediaRoutes(scope, ctx));
@@ -132,10 +147,10 @@ export function buildApp(overrides: Partial<Config> = {}) {
     registerGame(scope, ctx);
   });
 
-  // Optional vector/terrain PMTiles and town presets under DATA_DIR/maps with HTTP Range support.
+  // Optional vector/terrain PMTiles under DATA_DIR/maps with HTTP Range support.
   app.get<{ Params: { name: string } }>('/maps/:name', async (req, reply) => {
     const { name } = req.params;
-    if (!/^[a-zA-Z0-9._-]+\.(pmtiles|json)$/.test(name)) {
+    if (!MAP_FILES.has(name)) {
       return reply.code(404).send({ error: 'introuvable' });
     }
     const mapsDir = path.join(storage.root, 'maps');
@@ -145,11 +160,10 @@ export function buildApp(overrides: Partial<Config> = {}) {
     } catch {
       return reply.code(404).send({ error: 'introuvable' });
     }
-    const mime = name.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/octet-stream';
     return reply
-      .type(mime)
-      .header('cache-control', 'no-cache')
-      .sendFile(`maps/${name}`, storage.root);
+      .type('application/octet-stream')
+      .header('cache-control', 'public, max-age=86400, must-revalidate')
+      .sendFile(`maps/${name}`, storage.root, { cacheControl: false });
   });
 
   const indexFile = path.join(config.webDist, 'index.html');

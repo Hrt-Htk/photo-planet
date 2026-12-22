@@ -449,7 +449,8 @@ export class PlanetRenderer {
               if (bty >= mh) bty = mh - 1;
               else if (bty < 0) bty = 0;
               const coarse = data[bty * mw + btx]!;
-              if (coarse === BIOME.shallow || coarse === BIOME.ice) mat = coarse;
+              if (coarse === BIOME.ice) mat = BIOME.ice;
+              else if (coarse !== BIOME.deep) mat = BIOME.shallow;
             }
             const relLight = lightN + RELIEF_BIAS[texel >> 5]! + (d - 0.5) * DITHER;
             const relLevel = relLight > T_LIT ? 2 : relLight > T_SHADE ? 1 : 0;

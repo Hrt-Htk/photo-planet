@@ -13,41 +13,67 @@ describe('maps route', () => {
   });
 
   it('returns 404 when no maps directory or file exists', async () => {
-    const res = await app.inject({ method: 'GET', url: '/maps/region.pmtiles' });
+    const res = await app.inject({ method: 'GET', url: '/maps/world.pmtiles' });
     expect(res.statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/config' })).json().maps).toEqual({
+      world: false,
+      detail: false,
+      terrain: false,
+    });
   });
 
-  it('rejects invalid filenames and traversal', async () => {
-    const res1 = await app.inject({ method: 'GET', url: '/maps/..%2Fphoto-planet.db' });
-    expect(res1.statusCode).toBe(404);
-    const res2 = await app.inject({ method: 'GET', url: '/maps/notes.txt' });
-    expect(res2.statusCode).toBe(404);
+  it('rejects unlisted filenames and traversal', async () => {
+    const mapsDir = path.join(app.ctx.storage.root, 'maps');
+    mkdirSync(mapsDir, { recursive: true });
+    writeFileSync(path.join(mapsDir, 'towns.json'), '[]');
+    writeFileSync(path.join(mapsDir, 'other.pmtiles'), 'PMTiles');
+
+    for (const url of [
+      '/maps/..%2Fphoto-planet.db',
+      '/maps/notes.txt',
+      '/maps/towns.json',
+      '/maps/other.pmtiles',
+    ]) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(404);
+    }
   });
 
-  it('serves a pmtiles file from DATA_DIR/maps with HTTP range support', async () => {
+  it('serves the three map files with HTTP range support, caching, and config flags', async () => {
     const mapsDir = path.join(app.ctx.storage.root, 'maps');
     mkdirSync(mapsDir, { recursive: true });
     const payload = Buffer.from('PMTiles0123456789abcdef');
-    writeFileSync(path.join(mapsDir, 'test.pmtiles'), payload);
+    writeFileSync(path.join(mapsDir, 'world.pmtiles'), payload);
+    writeFileSync(path.join(mapsDir, 'detail.pmtiles'), payload);
 
-    const full = await app.inject({ method: 'GET', url: '/maps/test.pmtiles' });
+    const cfg = (await app.inject({ method: 'GET', url: '/api/config' })).json();
+    expect(cfg.maps).toEqual({ world: true, detail: true, terrain: false });
+
+    const full = await app.inject({ method: 'GET', url: '/maps/world.pmtiles' });
     expect(full.statusCode).toBe(200);
     expect(full.headers['accept-ranges']).toBe('bytes');
+    expect(full.headers['cache-control']).toBe('public, max-age=86400, must-revalidate');
+    expect(full.headers['etag']).toBeTruthy();
     expect(full.rawPayload.equals(payload)).toBe(true);
+
+    const notModified = await app.inject({
+      method: 'GET',
+      url: '/maps/world.pmtiles',
+      headers: { 'if-none-match': String(full.headers['etag']) },
+    });
+    expect(notModified.statusCode).toBe(304);
 
     const range = await app.inject({
       method: 'GET',
-      url: '/maps/test.pmtiles',
+      url: '/maps/detail.pmtiles',
       headers: { range: 'bytes=7-12', 'accept-encoding': 'gzip' },
     });
     expect(range.statusCode).toBe(206);
     expect(range.headers['content-range']).toBe(`bytes 7-12/${payload.length}`);
     expect(range.rawPayload.toString()).toBe('012345');
 
-    writeFileSync(path.join(mapsDir, 'towns.json'), JSON.stringify([{ name: 'Paris', lat: 48.8566, lon: 2.3522 }]));
-    const jsonRes = await app.inject({ method: 'GET', url: '/maps/towns.json' });
-    expect(jsonRes.statusCode).toBe(200);
-    expect(jsonRes.headers['content-type']).toContain('application/json');
-    expect(jsonRes.json()).toEqual([{ name: 'Paris', lat: 48.8566, lon: 2.3522 }]);
+    writeFileSync(path.join(mapsDir, 'terrain.pmtiles'), payload);
+    const terrain = await app.inject({ method: 'GET', url: '/maps/terrain.pmtiles' });
+    expect(terrain.statusCode).toBe(200);
   });
 });

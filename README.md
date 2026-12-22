@@ -31,6 +31,7 @@
 - [Configuration](#configuration)
 - [Updating and versions](#updating-and-versions)
 - [Your data](#your-data)
+- [Detailed map (optional)](#detailed-map-optional)
 - [Putting it on the internet](#putting-it-on-the-internet)
 - [How it handles media](#how-it-handles-media)
 - [Development](#development)
@@ -195,6 +196,7 @@ Everything is in the `photo-planet-data` volume, mounted at `/data`:
 ├─ photo-planet.db       SQLite database (locations, dates, etc.)
 ├─ originals/<id>.<ext>  your uploads, byte-for-byte untouched
 ├─ derived/<id>/…        thumbnails and browser-friendly copies (re-creatable)
+├─ maps/                 optional PMTiles archives (world, detail, terrain)
 └─ trash/<id>/…          copies removed as duplicates, deleted after 30 days
 ```
 
@@ -207,6 +209,30 @@ docker run --rm -v photo-planet-data:/data -v "$PWD":/backup debian:bookworm-sli
 
 (Stop the container first if you want a perfectly consistent copy of the
 database while uploads are happening.)
+
+## Detailed map (optional)
+
+By default the planet uses the bundled Natural Earth geography. If you want to
+zoom all the way down to towns, roads, rivers and houses, place up to three
+`.pmtiles` archives in `DATA_DIR/maps` (`/data/maps` in Docker) using the
+[`pmtiles`](https://github.com/protomaps/go-pmtiles) command:
+
+```bash
+# 1. Whole world (required to enable zoomed map tiles)
+pmtiles extract https://build.protomaps.com/<date>.pmtiles world.pmtiles --maxzoom=10
+
+# 2. One region up to zoom 15 (optional, example bbox around Lisbon)
+pmtiles extract https://build.protomaps.com/<date>.pmtiles detail.pmtiles --bbox=-9.5,38.4,-8.8,39.0 --maxzoom=15
+
+# 3. Elevation relief for that region (optional, requires detail.pmtiles)
+pmtiles extract https://download.mapterhorn.com/planet.pmtiles terrain.pmtiles --bbox=-9.5,38.4,-8.8,39.0 --maxzoom=11
+```
+
+Replace `<date>` with a Protomaps build date (e.g. `20260401`). When detailed
+tiles are shown, the app displays the required attributions:
+[OpenStreetMap](https://www.openstreetmap.org/copyright) (via Protomaps) and,
+when `terrain.pmtiles` is active,
+[Mapterhorn](https://mapterhorn.com/attribution).
 
 ## Putting it on the internet
 
@@ -295,7 +321,9 @@ suffix (`1.1.0-rc.1`) become pre-releases and don't move `:latest`.
 Photo Planet is [MIT licensed](LICENSE).
 
 It's built on Natural Earth geography (public domain), GeoNames place names
-(CC BY 4.0), the Silkscreen pixel font (SIL OFL) and open-source libraries
+(CC BY 4.0), the Silkscreen pixel font (SIL OFL), optional map tiles from
+[OpenStreetMap](https://www.openstreetmap.org/copyright) (ODbL, via Protomaps)
+and [Mapterhorn](https://mapterhorn.com/attribution), and open-source libraries
 including Fastify, sharp, libheif and FFmpeg. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list and their
 licenses.

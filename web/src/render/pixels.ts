@@ -12,9 +12,6 @@ export class PixelCanvas {
   devicePx = 1;
   /** CSS pixels per art pixel (devicePx / devicePixelRatio). */
   cssPx = 1;
-  /** CSS pixels per normal (1x) art pixel, unaffected by fine mode. */
-  normalCssPx = 1;
-  private fine = false;
   image!: ImageData;
   buf!: Uint32Array;
   onResize: (() => void) | null = null;
@@ -49,30 +46,17 @@ export class PixelCanvas {
     return Math.round(short / 300);
   }
 
-  get isFine(): boolean {
-    return this.fine;
-  }
-
-  /** Halve art-pixel size (keeping integer device pixels) when zoomed in. */
-  setFine(enabled: boolean): void {
-    if (this.fine === enabled) return;
-    this.fine = enabled;
-    this.resize();
-  }
-
   resize(): void {
     const dpr = window.devicePixelRatio || 1;
     const rect = this.sizer.getBoundingClientRect();
     const vw = Math.max(rect.width, window.innerWidth);
     const vh = Math.max(rect.height, window.innerHeight);
-    const normalDev = Math.max(1, Math.round(PixelCanvas.cssScaleFor(vw, vh) * dpr));
-    this.normalCssPx = normalDev / dpr;
-    this.devicePx = this.fine ? Math.max(1, Math.floor(normalDev / 2)) : normalDev;
+    this.devicePx = Math.max(1, Math.round(PixelCanvas.cssScaleFor(vw, vh) * dpr));
     this.cssPx = this.devicePx / dpr;
     const w = Math.ceil((vw * dpr) / this.devicePx);
     const h = Math.ceil((vh * dpr) / this.devicePx);
     if (w === this.width && h === this.height && this.image) {
-      this.applyCss(normalDev);
+      this.applyCss();
       return;
     }
     this.width = w;
@@ -81,11 +65,11 @@ export class PixelCanvas {
     this.canvas.height = h;
     this.image = this.ctx.createImageData(w, h);
     this.buf = new Uint32Array(this.image.data.buffer);
-    this.applyCss(normalDev);
+    this.applyCss();
     this.onResize?.();
   }
 
-  private applyCss(normalDev: number) {
+  private applyCss() {
     this.canvas.style.width = `${this.width * this.cssPx}px`;
     this.canvas.style.height = `${this.height * this.cssPx}px`;
     const root = document.documentElement.style;
@@ -93,7 +77,7 @@ export class PixelCanvas {
     // UI text uses half-size pixels (still whole device pixels, so still crisp):
     // at full art-pixel size the "tiny" title would be huge.
     const dpr = this.devicePx / this.cssPx;
-    root.setProperty('--tpx', `${Math.max(1, Math.round(normalDev / 2)) / dpr}px`);
+    root.setProperty('--tpx', `${Math.max(1, Math.round(this.devicePx / 2)) / dpr}px`);
   }
 
   private watchDpr() {

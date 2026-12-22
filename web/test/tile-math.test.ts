@@ -6,10 +6,12 @@ import {
   DETAIL_MIN_RADIUS,
   lonLatToMercator,
   MAX_DETAIL_ZOOM,
+  MAX_DETAIL_RADIUS,
   mercatorToLonLat,
   mercatorToTile,
   metersPerArtPx,
   MIN_DETAIL_ZOOM,
+  radiusForZoom,
   tileToBbox,
   visibleTiles,
 } from '../src/planet/tile-math';
@@ -46,8 +48,10 @@ describe('tile-math', () => {
     expect(desiredZoom(DETAIL_MIN_RADIUS - 1, 43.95)).toBe(0);
     expect(desiredZoom(DETAIL_MIN_RADIUS + 50, 43.95)).toBeGreaterThanOrEqual(MIN_DETAIL_ZOOM);
     expect(desiredZoom(420_000, 43.95)).toBeGreaterThanOrEqual(13);
-    expect(desiredZoom(1_300_000, 43.95)).toBe(MAX_DETAIL_ZOOM);
-    expect(metersPerArtPx(1_300_000)).toBeCloseTo(4.9, 1);
+    expect(desiredZoom(MAX_DETAIL_RADIUS, 43.95)).toBe(MAX_DETAIL_ZOOM);
+    expect(metersPerArtPx(MAX_DETAIL_RADIUS)).toBeCloseTo(4.9, 1);
+    expect(desiredZoom(radiusForZoom(8.5, 45), 45)).toBe(9);
+    expect(radiusForZoom(7, 45)).toBeLessThan(radiusForZoom(8.5, 45));
   });
 
   it('finds visible tiles centre-first and wraps cleanly at the antimeridian', () => {

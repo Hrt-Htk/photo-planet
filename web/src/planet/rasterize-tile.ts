@@ -654,7 +654,8 @@ export function rasterizeVectorTile(
   }
   const water = vt.layers.water;
   if (water) {
-    const scale = TILE_SIZE / water.extent;
+    const ext = water.extent;
+    const scale = TILE_SIZE / ext;
     for (let i = 0; i < water.length; i++) {
       const f = water.feature(i);
       const kind = String(f.properties.kind ?? '');
@@ -662,11 +663,32 @@ export function rasterizeVectorTile(
       if (f.type === 3) {
         if (kind === 'swimming_pool' && z < 15) continue;
         const target = kind === 'ocean' ? oceanMask : waterMask;
-        fillFeaturePolygons(target, TILE_SIZE, f.loadGeometry(), scale, 1);
+        const rings = f.loadGeometry();
+        fillFeaturePolygons(target, TILE_SIZE, rings, scale, 1);
+        // Keep thin river/canal polygons continuous around z7-z11 instead of breaking into dots.
+        if (target === waterMask && z <= 11 && (detail === 'river' || detail === 'canal')) {
+          for (const ring of rings) {
+            for (let k = 0; k < ring.length; k++) {
+              const a = ring[k]!;
+              const b = ring[(k + 1) % ring.length]!;
+              if (
+                (a.x <= 0 && b.x <= 0) ||
+                (a.x >= ext && b.x >= ext) ||
+                (a.y <= 0 && b.y <= 0) ||
+                (a.y >= ext && b.y >= ext)
+              ) {
+                continue;
+              }
+              drawThickLine(waterMask, TILE_SIZE, a.x * scale, a.y * scale, b.x * scale, b.y * scale, 1, 1);
+            }
+          }
+        }
       } else if (f.type === 2) {
         if (z < 7) continue;
-        if ((kind === 'stream' || detail === 'stream' || detail === 'ditch') && z < 12) continue;
-        const w = kind === 'stream' || detail === 'stream' ? (z >= 15 ? 2 : 1) : z >= 14 ? 4 : z >= 12 ? 3 : z >= 10 ? 2 : 1;
+        const isStream = kind === 'stream' || detail === 'stream' || detail === 'ditch' || kind === 'drain' || detail === 'drain';
+        const isCanal = kind === 'canal' || detail === 'canal';
+        if (isStream && z < 12) continue;
+        const w = isStream ? (z >= 15 ? 2 : 1) : isCanal ? (z >= 14 ? 2 : 1) : z >= 14 ? 4 : z >= 12 ? 3 : z >= 10 ? 2 : 1;
         for (const line of f.loadGeometry()) drawPolyline(waterMask, TILE_SIZE, line, scale, w, 1);
       }
     }

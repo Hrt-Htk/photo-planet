@@ -5,6 +5,7 @@ import { describeItems } from './format';
 import { GameClient } from './game/client';
 import { GameUI, type AppScreen } from './game/ui';
 import { motion } from './motion';
+import { DetailTileLayer } from './planet/detail-tiles';
 import { unproject, type Cluster } from './planet/geo';
 import { applyPaletteToCss } from './render/palette';
 import type { PinHit, PlacedItem } from './render/pins';
@@ -30,6 +31,17 @@ const hoverLabel = h('div.pin-label', { hidden: true });
 ui.append(hoverLabel);
 
 const unplacedButton = h('button.text-button.unplaced', { hidden: true, onclick: () => openTray() });
+const osmCreditLink = h(
+  'a',
+  { href: 'https://www.openstreetmap.org/copyright', target: '_blank', rel: 'noopener noreferrer' },
+  '© OpenStreetMap',
+);
+const mapterhornCreditLink = h(
+  'a',
+  { href: 'https://mapterhorn.com/attribution', target: '_blank', rel: 'noopener noreferrer', hidden: true },
+  'Mapterhorn',
+);
+const mapCredit = h('div.map-credit', { hidden: true }, osmCreditLink, mapterhornCreditLink);
 
 // ---------------------------------------------------------------- clouds over photos
 
@@ -88,7 +100,7 @@ const explorerHint = h(
     ? 'Planète libre · touchez une épingle'
     : 'Planète libre · glissez pour tourner, molette/pincement pour zoomer, touchez une épingle',
 );
-ui.append(unplacedButton, emptyHint, explorerHint);
+ui.append(unplacedButton, emptyHint, explorerHint, mapCredit);
 
 const gallery = new Gallery(ui);
 const viewer = new Viewer(document.body);
@@ -99,6 +111,7 @@ const login = new Login(document.body);
 
 let appTitle = document.title;
 let exploring = false;
+let detail: DetailTileLayer | null = null;
 
 const gameClient = new GameClient();
 const gameUi = new GameUI(ui, gameClient, scene, toast, {
@@ -122,6 +135,7 @@ function syncExplorerHints() {
 function applyScreenMode(screen: AppScreen) {
   document.body.classList.toggle('explorer-mode', screen === 'explorer');
   document.body.classList.toggle('dim-globe', screen === 'welcome' || screen === 'leaderboard');
+  document.body.classList.toggle('game-panel-open', screen === 'guess' || screen === 'reveal');
   if (screen !== 'explorer' && gallery.isOpen) gallery.close();
   if (screen !== 'explorer' && placing.active) placing.cancel();
 
@@ -396,9 +410,30 @@ function positionHoverLabel() {
   hoverLabel.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px) translate(-50%, -100%)`;
 }
 
+let creditShown = false;
+let creditTerrain = false;
+
+function syncMapCredit() {
+  const show = Boolean(detail && detail.activeZoom > 0);
+  const terrain = Boolean(show && detail?.activeUsesTerrain);
+  if (show !== creditShown) {
+    creditShown = show;
+    mapCredit.hidden = !show;
+  }
+  if (terrain !== creditTerrain) {
+    creditTerrain = terrain;
+    mapterhornCreditLink.hidden = !terrain;
+  }
+}
+
 scene.onFrame = (view) => {
   positionHoverLabel();
-  overlay.render(view, scene.px.cssPx || 4, gameUi.getOverlayState());
+  syncMapCredit();
+  overlay.render(view, scene.px.cssPx || 4, {
+    ...gameUi.getOverlayState(),
+    detail,
+    explorerPins: gameUi.screen === 'explorer' ? scene.pins.hits : undefined,
+  });
 };
 
 // ---------------------------------------------------------------- uploads
@@ -495,6 +530,14 @@ function showJoinError(err: unknown) {
 
 async function start() {
   const cfg = await api.config();
+  if (cfg.maps?.world && !detail) {
+    detail = new DetailTileLayer(
+      '/maps/world.pmtiles',
+      cfg.maps.detail ? '/maps/detail.pmtiles' : undefined,
+      cfg.maps.terrain ? '/maps/terrain.pmtiles' : undefined,
+    );
+    scene.setDetailTiles(detail);
+  }
   appTitle = cfg.title;
   document.title = cfg.title;
   gallery.readOnly = cfg.readOnly;

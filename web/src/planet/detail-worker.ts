@@ -1,15 +1,12 @@
-import { VectorTile } from '@mapbox/vector-tile';
-import { PbfReader } from 'pbf';
 import { PMTiles } from 'pmtiles';
-import { extractPlaces, rasterizeVectorTile, type PlaceLabel, type TerrainPatch } from './rasterize-tile';
-import { lonLatToMercator, mercatorToTile, tileKey, type LonLatBounds, type TileCoord } from './tile-math';
+import { rasterizeVectorTile, type TerrainPatch } from './rasterize-tile';
+import { tileKey, type LonLatBounds, type TileCoord } from './tile-math';
 
 export type TileRequest = TileCoord & { capRoadTier?: number };
 
 export type WorkerRequest =
   | { type: 'init'; worldUrl?: string; detailUrl?: string; terrainUrl?: string }
-  | { type: 'sync'; needed: TileRequest[] }
-  | { type: 'findPlace'; name: string; lat: number; lon: number };
+  | { type: 'sync'; needed: TileRequest[] };
 
 export type WorkerResponse =
   | {
@@ -18,6 +15,7 @@ export type WorkerResponse =
       worldMaxZoom: number;
       detailBounds: LonLatBounds | null;
       detailMaxZoom: number;
+      terrainBounds: LonLatBounds | null;
       hasTerrain: boolean;
     }
   | { type: 'error'; message: string }
@@ -27,14 +25,11 @@ export type WorkerResponse =
       x: number;
       y: number;
       data: Uint8Array;
-      places: PlaceLabel[];
+      places: import('./rasterize-tile').PlaceLabel[];
       maxRoadTier: number;
-      roadTexels: number;
-      landTexels: number;
       capRoadTier: number;
     }
-  | { type: 'missing'; z: number; x: number; y: number }
-  | { type: 'placeFound'; name: string; place: PlaceLabel | null };
+  | { type: 'missing'; z: number; x: number; y: number };
 
 let worldPm: PMTiles | null = null;
 let worldMaxZoom = 7;
@@ -161,7 +156,7 @@ async function processTile(coord: TileRequest, key: string): Promise<void> {
       return;
     }
     const useCap = activeNeeded.get(key) ?? cap;
-    const { data, places, maxRoadTier, roadTexels, landTexels } = rasterizeVectorTile(
+    const { data, places, maxRoadTier } = rasterizeVectorTile(
       new Uint8Array(vecRes.data),
       coord.z,
       coord.x,
@@ -178,8 +173,6 @@ async function processTile(coord: TileRequest, key: string): Promise<void> {
         data,
         places,
         maxRoadTier,
-        roadTexels,
-        landTexels,
         capRoadTier: useCap,
       },
       [data.buffer as ArrayBuffer],
@@ -244,6 +237,7 @@ workerSelf.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       worldMaxZoom: wRes ? worldMaxZoom : 0,
       detailBounds: dRes?.bounds ?? null,
       detailMaxZoom: dRes ? detailMaxZoom : 0,
+      terrainBounds: tRes?.bounds ?? null,
       hasTerrain: Boolean(tRes),
     });
   } else if (msg.type === 'sync') {
@@ -255,35 +249,5 @@ workerSelf.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
       if (!inFlight.has(k)) pending.push(t);
     }
     pump();
-  } else if (msg.type === 'findPlace') {
-    let found: PlaceLabel | null = null;
-    const src = detailPm ?? worldPm;
-    if (src) {
-      const z = detailPm ? Math.min(12, detailMaxZoom) : worldMaxZoom;
-      const [mx, my] = lonLatToMercator(msg.lon, msg.lat);
-      const c = mercatorToTile(mx, my, z);
-      const n = 1 << z;
-      outer: for (let dy = -1; dy <= 1; dy++) {
-        const y = c.y + dy;
-        if (y < 0 || y >= n) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const x = (c.x + dx + n) % n;
-          try {
-            const res = await src.getZxy(z, x, y);
-            if (!res || res.data.byteLength === 0) continue;
-            const vt = new VectorTile(new PbfReader(new Uint8Array(res.data)));
-            for (const p of extractPlaces(vt.layers.places, z, x, y)) {
-              if (p.name === msg.name) {
-                found = p;
-                break outer;
-              }
-            }
-          } catch {
-            // ignore missing neighbor tile
-          }
-        }
-      }
-    }
-    workerSelf.postMessage({ type: 'placeFound', name: msg.name, place: found });
   }
 };

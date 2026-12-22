@@ -64,6 +64,8 @@ export class PlanetControl {
   stoppedMotion = false;
   /** Upper zoom limit (set by the scene from the screen size). */
   maxZoom = MAX_ZOOM;
+  /** Optional location-dependent upper zoom limit (used by flyTo). */
+  maxZoomFor: ((lat: number, lon: number) => number) | null = null;
   /** When false (reduced motion, or a panel is open), no idle spin. */
   idleEnabled = true;
   /**
@@ -155,13 +157,14 @@ export class PlanetControl {
     this.idleSpeed = 0;
     this.sinceTouch = 0;
     const toLat = clamp(lat, -MAX_LAT, MAX_LAT);
+    const limit = this.maxZoomFor ? this.maxZoomFor(toLat, lon) : this.maxZoom;
     this.flight = {
       fromLat: this.lat,
       fromLon: this.lon,
       dLat: toLat - this.lat,
       dLon: lonDelta(this.lon, lon),
       fromZoom: this.zoom,
-      toZoom: clamp(zoom, MIN_ZOOM, this.maxZoom),
+      toZoom: clamp(zoom, MIN_ZOOM, limit),
       t: 0,
       duration,
     };
@@ -179,6 +182,16 @@ export class PlanetControl {
     return this.dragging || this.flight !== null || Math.abs(this.vLon) + Math.abs(this.vLat) > minV;
   }
 
+  /** True while a pointer drag is active. */
+  get isDragging(): boolean {
+    return this.dragging;
+  }
+
+  /** True while a fly-to animation is in progress. */
+  get isFlying(): boolean {
+    return this.flight !== null;
+  }
+
   /** Advance by dt seconds. Returns true if anything changed. */
   update(dt: number, reducedMotion: boolean, forceIdle = false): boolean {
     dt = Math.min(dt, 0.1);
@@ -188,7 +201,7 @@ export class PlanetControl {
     if (this.flight) {
       const f = this.flight;
       f.t = reducedMotion ? f.duration : f.t + dt;
-      const e = easeInOut(Math.min(1, f.t / f.duration));
+      const e = f.duration <= 0 ? 1 : easeInOut(Math.min(1, f.t / f.duration));
       this.lat = f.fromLat + f.dLat * e;
       this.lon = wrapLon(f.fromLon + f.dLon * e);
       this.zoom = f.t >= f.duration ? f.toZoom : f.fromZoom * (f.toZoom / f.fromZoom) ** e;

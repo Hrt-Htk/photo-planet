@@ -4,8 +4,10 @@ import {
   boundsOverlap,
   desiredZoom,
   lonLatToMercator,
+  MAX_DETAIL_RADIUS,
   mercatorToTile,
   MIN_DETAIL_ZOOM,
+  radiusForZoom,
   TILE_SIZE,
   tileToBbox,
   visibleTiles,
@@ -27,8 +29,6 @@ export interface CachedTile {
   loadedAt: number;
   usedAt: number;
   maxRoadTier: number;
-  roadTexels: number;
-  landTexels: number;
   capRoadTier: number;
 }
 
@@ -40,8 +40,7 @@ export class DetailTileLayer {
   private worker: Worker;
   private cache = new Map<number, CachedTile>();
   private missing = new Set<number>();
-  private places = new Map<string, PlaceLabel>();
-  private placeResolvers = new Map<string, ((place: PlaceLabel | null) => void)[]>();
+  private placesByName = new Map<string, PlaceLabel[]>();
   private placeTilesLoaded = new Set<number>();
   private neededKeys = new Set<number>();
   private lastSyncSignature = '';
@@ -54,7 +53,10 @@ export class DetailTileLayer {
   worldMaxZoom = 0;
   detailBounds: LonLatBounds | null = null;
   detailMaxZoom = 0;
+  terrainBounds: LonLatBounds | null = null;
   activeZoom = 0;
+  activeUsesTerrain = false;
+  hasLoadedData = false;
   visibleCount = 0;
   loadedCount = 0;
   onUpdate: (() => void) | null = null;
@@ -72,6 +74,7 @@ export class DetailTileLayer {
       this.worldMaxZoom = msg.worldMaxZoom;
       this.detailBounds = msg.detailBounds;
       this.detailMaxZoom = msg.detailMaxZoom;
+      this.terrainBounds = msg.terrainBounds;
       this.hasTerrain = msg.hasTerrain;
       this.ready = true;
       this.lastSyncSignature = '';
@@ -82,15 +85,6 @@ export class DetailTileLayer {
       console.warn('detail tiles unavailable:', msg.message);
       return;
     }
-    if (msg.type === 'placeFound') {
-      if (msg.place) this.places.set(msg.place.id, msg.place);
-      const cbs = this.placeResolvers.get(msg.name);
-      if (cbs) {
-        this.placeResolvers.delete(msg.name);
-        for (const cb of cbs) cb(msg.place);
-      }
-      return;
-    }
     const k = numKey(msg.z, msg.x, msg.y);
     if (msg.type === 'missing') {
       if (this.missing.size >= MAX_MISSING) this.missing.clear();
@@ -98,7 +92,7 @@ export class DetailTileLayer {
       return;
     }
     if (msg.places.length > 0) {
-      for (const p of msg.places) this.places.set(p.id, p);
+      for (const p of msg.places) this.addPlace(p);
     }
     this.placeTilesLoaded.add(k);
 
@@ -115,12 +109,28 @@ export class DetailTileLayer {
       loadedAt: prev ? prev.loadedAt : now,
       usedAt: now,
       maxRoadTier: msg.maxRoadTier,
-      roadTexels: msg.roadTexels,
-      landTexels: msg.landTexels,
       capRoadTier: msg.capRoadTier,
     });
     if (k === this.lastSampleKey) this.lastSampleTile = this.cache.get(k) ?? null;
     this.onUpdate?.();
+  }
+
+  private addPlace(p: PlaceLabel): void {
+    const list = this.placesByName.get(p.name);
+    if (list) {
+      for (const existing of list) {
+        if (Math.abs(existing.lat - p.lat) < 0.03 && Math.abs(existing.lon - p.lon) < 0.03) {
+          existing.lat = p.lat;
+          existing.lon = p.lon;
+          if (p.minZoom < existing.minZoom) existing.minZoom = p.minZoom;
+          if (p.population > existing.population) existing.population = p.population;
+          return;
+        }
+      }
+      list.push({ ...p });
+    } else {
+      this.placesByName.set(p.name, [{ ...p }]);
+    }
   }
 
   private evictIfNeeded(now: number): void {
@@ -150,16 +160,43 @@ export class DetailTileLayer {
     return false;
   }
 
+  /** Maximum planet radius (art px) at `(lat, lon)`, keeping stretched world tiles sharp outside the detail region. */
+  maxRadiusAt(lat: number, lon: number, fallbackMax: number): number {
+    if (!this.ready || (this.worldMaxZoom === 0 && this.detailMaxZoom === 0)) return fallbackMax;
+    const worldCap = this.worldMaxZoom > 0 ? Math.max(fallbackMax, radiusForZoom(this.worldMaxZoom + 1.5, lat)) : fallbackMax;
+    if (this.detailBounds && this.detailMaxZoom > 0) {
+      const b = this.detailBounds;
+      if (lon >= b.minLon - 0.05 && lon <= b.maxLon + 0.05 && lat >= b.minLat - 0.05 && lat <= b.maxLat + 0.05) {
+        return this.detailMaxZoom >= 15 ? MAX_DETAIL_RADIUS : Math.max(worldCap, radiusForZoom(this.detailMaxZoom + 0.5, lat));
+      }
+    }
+    return worldCap;
+  }
+
   /** Sync visible tile requests for the current frame. */
   update(view: View, w: number, h: number, now: number): void {
     this.lastSampleKey = -1;
     this.lastSampleTile = null;
     const rawZ = desiredZoom(view.r, view.lat);
     const maxAvail = Math.max(this.worldMaxZoom, this.detailMaxZoom);
-    this.activeZoom = rawZ > 0 && maxAvail > 0 ? Math.min(rawZ, maxAvail) : 0;
-    if (!this.ready || this.activeZoom === 0) {
+    let z = rawZ > 0 && maxAvail > 0 ? Math.min(rawZ, maxAvail) : 0;
+    let vis = this.ready && z > 0 ? visibleTiles(view, w, h, z) : [];
+
+    // Outside the detail box, stop requesting over-zoomed tiles and sample worldMaxZoom directly.
+    if (z > this.worldMaxZoom && this.detailBounds) {
+      const overlapsDetail = vis.some((t) => boundsOverlap(tileToBbox(t.z, t.x, t.y), this.detailBounds!));
+      if (!overlapsDetail) {
+        z = this.worldMaxZoom > 0 ? Math.min(rawZ, this.worldMaxZoom) : 0;
+        vis = z > 0 ? visibleTiles(view, w, h, z) : [];
+      }
+    }
+
+    this.activeZoom = z;
+    if (!this.ready || z === 0) {
       this.visibleCount = 0;
       this.loadedCount = 0;
+      this.activeUsesTerrain = false;
+      this.hasLoadedData = false;
       if (this.lastSyncSignature !== '') {
         this.lastSyncSignature = '';
         this.neededKeys.clear();
@@ -169,13 +206,17 @@ export class DetailTileLayer {
       return;
     }
 
-    const vis = visibleTiles(view, w, h, this.activeZoom);
+    this.activeUsesTerrain =
+      this.hasTerrain &&
+      this.terrainBounds !== null &&
+      vis.some((t) => boundsOverlap(tileToBbox(t.z, t.x, t.y), this.terrainBounds!));
     this.visibleCount = vis.length;
 
     const toFetch: TileRequest[] = [];
     const fetchSet = new Set<number>();
     this.neededKeys.clear();
     let loaded = 0;
+    let anyLoaded = false;
 
     // First pass: find the strictest road-tier cap among already-loaded visible tiles at activeZoom
     // so neighbouring tiles never disagree on which road classes are shown.
@@ -186,11 +227,11 @@ export class DetailTileLayer {
       if (cached && cached.maxRoadTier < commonCap) commonCap = cached.maxRoadTier;
     }
 
-    const enqueue = (z: number, x: number, y: number, capRoadTier = 5) => {
-      const k = numKey(z, x, y);
+    const enqueue = (tz: number, x: number, y: number, capRoadTier = 5) => {
+      const k = numKey(tz, x, y);
       if (fetchSet.has(k) || this.missing.has(k)) return;
       fetchSet.add(k);
-      toFetch.push({ z, x, y, capRoadTier });
+      toFetch.push({ z: tz, x, y, capRoadTier });
     };
 
     for (const t of vis) {
@@ -202,6 +243,7 @@ export class DetailTileLayer {
       if (cached) {
         cached.usedAt = now;
         loaded++;
+        anyLoaded = true;
         if (cached.maxRoadTier > commonCap && cached.capRoadTier > commonCap) {
           enqueue(t.z, t.x, t.y, commonCap);
         }
@@ -220,6 +262,7 @@ export class DetailTileLayer {
         const wCached = this.cache.get(wk);
         if (wCached) {
           wCached.usedAt = now;
+          anyLoaded = true;
           if (!inDetail) loaded++;
         } else if (this.hasTileSource(wz, wx, wy)) {
           enqueue(wz, wx, wy, 5);
@@ -232,6 +275,7 @@ export class DetailTileLayer {
         const pCached = this.cache.get(pk);
         if (pCached) {
           pCached.usedAt = now;
+          anyLoaded = true;
           break;
         }
       }
@@ -253,6 +297,7 @@ export class DetailTileLayer {
     }
 
     this.loadedCount = loaded;
+    this.hasLoadedData = anyLoaded;
     const sig = toFetch.map((t) => `${t.z}/${t.x}/${t.y}:${t.capRoadTier ?? 5}`).join(',');
     if (sig !== this.lastSyncSignature) {
       this.lastSyncSignature = sig;
@@ -269,19 +314,6 @@ export class DetailTileLayer {
       if (tile && now - tile.loadedAt < DISSOLVE_MS) return true;
     }
     return false;
-  }
-
-  /** Measure visible tiles' road share of land pixels (0..1). */
-  measureRoadShare(): { roadTexels: number; landTexels: number; share: number } {
-    let roadTexels = 0;
-    let landTexels = 0;
-    for (const k of this.neededKeys) {
-      const tile = this.cache.get(k);
-      if (!tile || tile.z !== this.activeZoom) continue;
-      roadTexels += tile.roadTexels;
-      landTexels += tile.landTexels;
-    }
-    return { roadTexels, landTexels, share: landTexels > 0 ? roadTexels / landTexels : 0 };
   }
 
   /** Return raw 256x256 tile data if (tx, ty) at activeZoom is loaded and fully dissolved. */
@@ -348,24 +380,10 @@ export class DetailTileLayer {
     return -1;
   }
 
-  getPlaces(): IterableIterator<PlaceLabel> {
-    return this.places.values();
-  }
-
-  /** Look up a town/village label near (lat, lon) directly from the PMTiles archive. */
-  findPlace(name: string, lat: number, lon: number): Promise<PlaceLabel | null> {
-    for (const p of this.places.values()) {
-      if (p.name === name) return Promise.resolve(p);
+  *getPlaces(): IterableIterator<PlaceLabel> {
+    for (const list of this.placesByName.values()) {
+      for (const p of list) yield p;
     }
-    return new Promise((resolve) => {
-      const list = this.placeResolvers.get(name);
-      if (list) list.push(resolve);
-      else {
-        this.placeResolvers.set(name, [resolve]);
-        const req: WorkerRequest = { type: 'findPlace', name, lat, lon };
-        this.worker.postMessage(req);
-      }
-    });
   }
 
   dispose(): void {

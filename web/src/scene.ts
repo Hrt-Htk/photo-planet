@@ -4,7 +4,6 @@ import type { DetailTileLayer } from './planet/detail-tiles';
 import { loadBiomes, loadBorders } from './planet/earth';
 import { PlanetControl } from './planet/control';
 import { lonDelta, unproject, UnwrappedLon, type View } from './planet/geo';
-import { desiredZoom } from './planet/tile-math';
 import { PixelCanvas } from './render/pixels';
 import { PinLayer } from './render/pins';
 import { PlanetRenderer } from './render/planet';
@@ -27,9 +26,7 @@ export class Scene {
   readonly px: PixelCanvas;
   readonly control = new PlanetControl();
   readonly pins = new PinLayer();
-  baseMaxRadius: number;
   maxRadius: number;
-  finePixels = false;
   detailTiles: DetailTileLayer | null;
   private stars = new Starfield();
   private starsW = 0;
@@ -58,10 +55,10 @@ export class Scene {
   onFrame: ((view: View, frameMs: number) => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement, opts: SceneOptions = {}) {
-    this.baseMaxRadius = opts.maxRadius ?? MAX_RADIUS;
-    this.maxRadius = this.baseMaxRadius;
+    this.maxRadius = opts.maxRadius ?? MAX_RADIUS;
     this.detailTiles = opts.detailTiles ?? null;
     if (this.detailTiles) this.detailTiles.onUpdate = () => this.invalidate();
+    this.control.maxZoomFor = (lat, lon) => Math.max(3.4, this.maxRadiusFor(lat, lon) / this.baseRadius());
     this.px = new PixelCanvas(canvas);
     this.px.onResize = () => {
       this.dirty = true;
@@ -106,6 +103,16 @@ export class Scene {
     this.dirty = true;
   }
 
+  setDetailTiles(detail: DetailTileLayer | null): void {
+    this.detailTiles = detail;
+    if (detail) detail.onUpdate = () => this.invalidate();
+    this.dirty = true;
+  }
+
+  private maxRadiusFor(lat: number, lon: number): number {
+    return this.detailTiles ? this.detailTiles.maxRadiusAt(lat, lon, this.maxRadius) : this.maxRadius;
+  }
+
   invalidate(): void {
     this.dirty = true;
   }
@@ -139,17 +146,15 @@ export class Scene {
     this.lastFrame = now;
     const reduced = motion.reduced;
 
-    if (this.detailTiles) {
-      const normalBaseR = this.baseRadius() * (this.px.cssPx / this.px.normalCssPx);
-      const wantFine = this.finePixels && desiredZoom(normalBaseR * this.control.zoom, this.control.lat) > 8;
-      if (wantFine !== this.px.isFine) {
-        this.px.setFine(wantFine);
-        this.dirty = true;
-      }
-      this.maxRadius = this.baseMaxRadius * (this.px.normalCssPx / this.px.cssPx);
-    }
-    this.control.maxZoom = Math.max(3.4, this.maxRadius / this.baseRadius());
     this.control.update(dt, reduced, this.forceIdle);
+    this.control.maxZoom = Math.max(3.4, this.maxRadiusFor(this.control.lat, this.control.lon) / this.baseRadius());
+    // If the camera panned out of the detail region while zoomed deep, ease zoom back to the world limit.
+    if (!this.control.isDragging && !this.control.isFlying && this.control.zoom > this.control.maxZoom) {
+      const nextZ = reduced
+        ? this.control.maxZoom
+        : this.control.zoom * (this.control.maxZoom / this.control.zoom) ** Math.min(1, dt * 8);
+      this.control.setZoom(Math.abs(nextZ - this.control.maxZoom) < 0.01 ? this.control.maxZoom : nextZ);
+    }
     // Redraw for any orientation/zoom change, including ones made by input
     // handlers since the last frame (drags), not just by update().
     let changed = this.control.version !== this.drawnVersion;
