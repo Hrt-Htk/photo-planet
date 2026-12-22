@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask a local vision model where each event the owner has not decided was taken.
+"""Ask a local vision model where each event without a confirmed place was taken.
 
 Uses the owner's family, folder and photo notes and confirmed places as hints, and
 writes DATA_DIR/suggestions.json for the review page. Keeps running: an event is
@@ -49,7 +49,8 @@ def pending(db, results):
                  for e in events if e.get('confirmed')]
     todo = []
     for ev in events:
-        if ev.get('confirmed') is not None:
+        # placed or left out; "don't know" (confirmed false, still in the game) is worth a try
+        if ev.get('confirmed') or (ev.get('confirmed') is False and ev.get('gameEligible') is False):
             continue
         rows = db.execute(
             "select id, display_path, location_source, place_city, place_country from media "

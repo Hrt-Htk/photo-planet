@@ -109,6 +109,7 @@ function eventCard(ev, progress, photoNotes) {
 
   const save = button('Save note', () => send(picked ? 'place' : 'note', picked));
   const useSuggestion = button('Suggestion is right', () => send('place', suggestion()));
+  const settled = () => ev.confirmed === true || (ev.confirmed === false && ev.gameEligible === false);
   const describe = () => {
     const done = ev.confirmed !== undefined;
     const guess = suggestion();
@@ -118,7 +119,7 @@ function eventCard(ev, progress, photoNotes) {
     else if (done) where.textContent = '✓ Unknown place';
     else where.textContent = guess ? `Suggestion, not used: ${label(guess)}` : 'No suggestion';
     useSuggestion.hidden = done || !guess || answered;
-    where.hidden = answered && !done && !picked;
+    where.hidden = answered && !settled() && !picked;
     section.classList.toggle('done', done);
   };
   async function send(action, place) {
@@ -216,7 +217,7 @@ function eventCard(ev, progress, photoNotes) {
   const ai = el('div', { className: 'ai info', hidden: true });
   where.after(ai);
   section.showSuggestion = (s) => {
-    ai.hidden = !s || ev.confirmed !== undefined;
+    ai.hidden = !s || settled();
     if (!s) return;
     answered = true;
     describe();
@@ -224,7 +225,7 @@ function eventCard(ev, progress, photoNotes) {
       el('div', { textContent: s.place ? `AI (${s.confidence} confidence): ${label(s.place)}` : 'AI: not sure where this is' }),
       el('div', { className: 'muted', textContent: s.findings }),
       ...(s.question ? [el('div', { textContent: `Question: ${s.question} (answer in the note below)` })] : []),
-      ...(s.place ? [button('Use this place', async () => { await send('place', s.place); ai.hidden = ev.confirmed !== undefined; })] : []),
+      ...(s.place ? [button('Use this place', async () => { await send('place', s.place); ai.hidden = settled(); })] : []),
     );
   };
   section.dataset.key = ev.eventKey;
