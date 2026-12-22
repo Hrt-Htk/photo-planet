@@ -6,6 +6,11 @@
 # one literal string per line. The scan fails when the list is missing.
 set -eu
 
+[ $# -ge 1 ] || {
+    echo "usage: check-private.sh --text <file> (the pre-push hook passes the remote name)" >&2
+    exit 2
+}
+
 list=$(git rev-parse --git-common-dir)/info/private-values
 if ! grep -q '[^[:space:]]' "$list" 2>/dev/null; then
     echo "private scan: word list missing or empty: $list" >&2
