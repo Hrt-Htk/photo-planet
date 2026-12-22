@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Library review</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px/1.4 system-ui, sans-serif; background: #14121f; color: #e8e6f0; }
+  header { position: sticky; top: 0; z-index: 2; background: #1d1a2e; padding: 8px 12px; }
+  #apply { padding: 8px 12px; background: #1d1a2e; }
+  main { padding: 12px; max-width: 1100px; margin: 0 auto; }
+  button, input[type=search] { font: inherit; color: inherit; background: #2c2845; border: 1px solid #4b4670; border-radius: 4px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.on { background: #6a5acd; border-color: #a99cf0; }
+  input[type=search] { width: 100%; box-sizing: border-box; }
+  code { display: block; margin: 4px 0; padding: 6px; background: #000; overflow-wrap: anywhere; user-select: all; }
+  section { border: 1px solid #343052; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  .muted { color: #a6a1c0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+  .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .thumbs img { height: 170px; max-width: 100%; object-fit: cover; display: block; }
+  section.done { opacity: .55; }
+  section { scroll-margin-top: var(--top, 60px); }
+  .head { position: sticky; top: var(--top, 60px); z-index: 1; background: #14121f; display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+  .head h2 { flex: 1; margin: 0; overflow-wrap: anywhere; min-width: 0; }
+  section.collapsed > :not(.head, .info) { display: none; }
+  @media (max-width: 500px) { .thumbs img { height: 110px; } }
+  textarea { font: inherit; color: inherit; background: #2c2845; border: 1px solid #4b4670; border-radius: 4px; padding: 6px 10px; width: 100%; box-sizing: border-box; }
+  .pick { position: relative; }
+  .pick input { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; margin: 0; }
+  .pick span { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 12px; background: #000c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ai { border-left: 3px solid #6a5acd; padding: 4px 8px; margin-top: 6px; }
+  .ai button { margin-top: 4px; }
+  .chat { margin-top: 6px; }
+  .chat input { flex: 1 1 200px; font: inherit; color: inherit; background: #2c2845; border: 1px solid #4b4670; border-radius: 4px; padding: 6px 10px; }
+  .selection { border: 1px solid #6a5acd; border-radius: 6px; padding: 8px; margin-top: 8px; }
+  .search { flex: 1 1 260px; position: relative; }
+  .search ul { list-style: none; margin: 2px 0 0; padding: 0; position: absolute; left: 0; right: 0; z-index: 1; background: #2c2845; }
+  .search li button { width: 100%; text-align: left; border: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .item { border: 2px solid #343052; border-radius: 6px; padding: 6px; }
+  .item.exclude { border-color: #d0605e; }
+  .item.keep { border-color: #5fa870; }
+  .item img { width: 100%; height: 200px; object-fit: contain; background: #000; }
+  .error { color: #ff8a80; }
+</style>
+<header>
+  <div class="row" style="margin:0">
+    <button id="tab-events">Events</button>
+    <button id="tab-flagged">Flagged photos</button>
+    <span id="status" class="muted" role="status"></span>
+  </div>
+</header>
+<div id="apply" hidden>Saved. To show it in the game, apply from the repository folder with:<code></code></div>
+<main id="main"></main>
+<script type="module">
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const thumb = (id) => el('img', { src: `/thumb/${encodeURIComponent(id)}`, loading: 'lazy', alt: '' });
+
+async function api(path, body) {
+  const res = await fetch(path, body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+const fail = (err) => { $('#status').className = 'error'; $('#status').textContent = err.message; };
+const note = (text) => { $('#status').className = 'muted'; $('#status').textContent = text; };
+
+const PREVIEW = 8;
+const viewable = (id) => el('a', { href: `/view/${encodeURIComponent(id)}`, target: '_blank' }, thumb(id));
+const spread = (ids, n) => (ids.length <= n ? ids : Array.from({ length: n }, (_, i) => ids[Math.floor((i * ids.length) / n)]));
+const label = (p) => [p.name, p.country].filter(Boolean).join(', ');
+
+// A town search box; calls back with the chosen place.
+function placeSearch(onPick) {
+  const list = el('ul');
+  const input = el('input', { type: 'search', placeholder: 'Town, or "town, country"', autocomplete: 'off' });
+  let latest = 0;
+  input.addEventListener('input', async () => {
+    const mine = ++latest;
+    try {
+      const { places } = await api(`/api/places?q=${encodeURIComponent(input.value)}`);
+      if (mine !== latest) return;
+      list.replaceChildren(...places.map((p) => el('li', {}, el('button', {
+        type: 'button',
+        textContent: label(p),
+        onclick: () => { input.value = ''; list.replaceChildren(); onPick(p); },
+      }))));
+    } catch (err) { fail(err); }
+  });
+  return el('div', { className: 'search' }, input, list);
+}
+
+function eventCard(ev, progress, photoNotes) {
+  let picked = null;
+  let answered = false; // the AI replaces the old folder-name guess
+  const where = el('div', { className: 'info' });
+  const search = placeSearch((p) => { picked = p; describe(); });
+  const noteBox = el('textarea', { rows: 2, value: ev.note ?? '', placeholder: 'What you remember: who, what, roughly where' });
+  const home = el('input', { type: 'checkbox', checked: ev.isHome });
+  const button = (textContent, onclick) => el('button', { type: 'button', textContent, onclick });
+  const suggestion = () =>
+    ev.lat === null ? null : { name: ev.city ?? '', country: ev.country ?? '', lat: ev.lat, lon: ev.lon };
+
+  const save = button('Save note', () => send(picked ? 'place' : 'note', picked));
+  const useSuggestion = button('Suggestion is right', () => send('place', suggestion()));
+  const settled = () => ev.confirmed === true || (ev.confirmed === false && ev.gameEligible === false);
+  const describe = () => {
+    const done = ev.confirmed !== undefined;
+    const guess = suggestion();
+    if (picked) where.textContent = `Picked: ${label(picked)} (not saved)`;
+    else if (ev.confirmed) where.textContent = `✓ Saved: ${label(guess)}`;
+    else if (ev.gameEligible === false && done) where.textContent = '✓ Left out of the game';
+    else if (done) where.textContent = '✓ Unknown place';
+    else where.textContent = guess ? `Suggestion, not used: ${label(guess)}` : 'No suggestion';
+    useSuggestion.hidden = done || !guess || answered;
+    where.hidden = answered && !settled() && !picked;
+    section.classList.toggle('done', done);
+  };
+  async function send(action, place) {
+    try {
+      const res = await api('/api/event', { eventKey: ev.eventKey, action, place, isHome: home.checked, note: noteBox.value });
+      ev = { ...res.event, thumbs: ev.thumbs };
+      picked = null;
+      describe();
+      $('#apply code').textContent = res.command;
+      $('#apply').hidden = false;
+      progress(ev);
+      flashSaved();
+    } catch (err) { fail(err); }
+  }
+
+  const flashSaved = () => {
+    save.textContent = 'Saved ✓';
+    setTimeout(() => { save.textContent = 'Save note'; }, 1500);
+  };
+
+  // Ticked photos get their own note or place.
+  const ticked = new Set();
+  let ownPlace = null;
+  const marks = new Map();
+  const mark = (id) => {
+    const own = photoNotes[id];
+    const text = [own?.place && label({ name: own.place.city, country: own.place.country }), own?.note].filter(Boolean).join(' · ');
+    Object.assign(marks.get(id), { textContent: text, title: text, hidden: !text });
+  };
+  const pick = (id) => {
+    const box = el('input', { type: 'checkbox', checked: ticked.has(id) });
+    box.onchange = () => {
+      if (box.checked) ticked.add(id);
+      else ticked.delete(id);
+      describeSelection();
+    };
+    marks.set(id, el('span'));
+    const node = el('div', { className: 'pick' }, viewable(id), box, marks.get(id));
+    mark(id);
+    return node;
+  };
+  const ownNote = el('textarea', { rows: 2, placeholder: 'A note about these photos' });
+  const ownWhere = el('div', { className: 'muted' });
+  const saveSelection = button('', async () => {
+    try {
+      const res = await api('/api/photos', { ids: [...ticked], note: ownNote.value, place: ownPlace });
+      Object.assign(photoNotes, res.photos);
+      for (const id of ticked) mark(id);
+      for (const box of photos.querySelectorAll('input')) box.checked = false;
+      ticked.clear();
+      ownNote.value = '';
+      ownPlace = null;
+      describeSelection();
+      $('#apply code').textContent = res.command;
+      $('#apply').hidden = false;
+    } catch (err) { fail(err); }
+  });
+  const selection = el('div', { className: 'selection' }, ownNote, ownWhere,
+    el('div', { className: 'row' }, placeSearch((p) => { ownPlace = p; describeSelection(); }), saveSelection));
+  const describeSelection = () => {
+    selection.hidden = !ticked.size;
+    saveSelection.textContent = `Save for ${ticked.size} photo${ticked.size > 1 ? 's' : ''}`;
+    ownWhere.textContent = ownPlace ? `Place: ${label(ownPlace)} (not saved)` : 'Place for these photos only (optional):';
+  };
+  describeSelection();
+
+  const photos = el('div', { className: 'thumbs' }, ...spread(ev.thumbs, PREVIEW).map(pick));
+  let all = false;
+  const showPhotos = (every) => {
+    all = every;
+    photos.replaceChildren(...(all ? ev.thumbs : spread(ev.thumbs, PREVIEW)).map(pick));
+    more.textContent = all ? 'Show fewer' : `All ${ev.thumbs.length} photos`;
+  };
+  const more = button(`All ${ev.thumbs.length} photos`, () => showPhotos(!all));
+  more.className = 'show-all';
+  more.hidden = ev.thumbs.length <= PREVIEW;
+  const collapse = button('Collapse', () => {
+    const closed = section.classList.toggle('collapsed');
+    collapse.textContent = closed ? 'Expand' : 'Collapse';
+    if (closed && all) showPhotos(false);
+    if (closed) section.scrollIntoView({ block: 'nearest' });
+  });
+  const askButton = el('button', { type: 'button', textContent: 'Ask the AI' });
+  const chatBox = el('div', { className: 'chat' });
+  const section = el('section', {},
+    el('div', { className: 'head' }, el('h2', { textContent: ev.eventName }), collapse),
+    el('div', { className: 'muted info', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
+    where,
+    photos,
+    el('div', { className: 'row' }, more),
+    selection,
+    el('div', { className: 'row' }, noteBox),
+    el('div', { className: 'row' }, search, el('label', {}, home, ' home'), save),
+    chatBox,
+    el('div', { className: 'row' }, useSuggestion, button("Don't know", () => send('unknown')), button('Leave out of game', () => send('leave-out'))),
+  );
+  describe();
+  // What the model found; refreshed while the page is open.
+  const ai = el('div', { className: 'ai info', hidden: true });
+  where.after(ai);
+  let asked = 0; // when we last pressed the button, until its answer arrives
+  section.showSuggestion = (s) => {
+    if (asked && (s?.asked ?? 0) < asked) return; // still waiting
+    const wanted = asked > 0;
+    if (wanted) {
+      asked = 0;
+      askButton.disabled = false;
+      askButton.textContent = 'Ask the AI';
+      if (s.reply) say('ai', s.reply);
+    }
+    ai.hidden = !s || (settled() && !s.asked);
+    if (!s) return;
+    if (s.failed) {
+      ai.replaceChildren(el('div', { textContent: 'The AI reply could not be read. Ask again.' }));
+      return;
+    }
+    answered = true;
+    describe();
+    ai.replaceChildren(
+      el('div', { textContent: s.place ? `AI (${s.confidence} confidence): ${label(s.place)}` : 'AI: not sure where this is' }),
+      el('div', { className: 'muted', textContent: s.findings }),
+      ...(s.question ? [el('div', { textContent: `Question: ${s.question} (answer in the note below)` })] : []),
+      ...(s.place ? [button('Use this place', async () => { await send('place', s.place); ai.hidden = settled(); })] : []),
+    );
+  };
+  const message = el('input', { type: 'text', placeholder: 'Tell or ask the AI about this folder…' });
+  const log = el('div');
+  const say = (who, text) => log.append(el('div', { className: who === 'ai' ? '' : 'muted', textContent: `${who === 'ai' ? 'AI' : 'You'}: ${text}` }));
+  message.onkeydown = (e) => { if (e.key === 'Enter') askButton.click(); };
+  chatBox.append(log, el('div', { className: 'row' }, message, askButton));
+  askButton.onclick = async () => {
+    if (askButton.disabled) return;
+    const text = message.value.trim();
+    askButton.disabled = true;
+    askButton.textContent = 'AI is looking…';
+    try {
+      await send('note'); // so it reads what is in the box
+      const res = await api('/api/ask', { eventKey: ev.eventKey, message: text });
+      asked = res.asked;
+      message.value = '';
+      log.replaceChildren();
+      for (const m of res.chat) say(m.who, m.text);
+      const wait = setInterval(() => (asked ? showSuggestions().catch(fail) : clearInterval(wait)), 4000);
+    } catch (err) {
+      askButton.disabled = false;
+      askButton.textContent = 'Ask the AI';
+      fail(err);
+    }
+  };
+  section.dataset.key = ev.eventKey;
+  return section;
+}
+
+async function showEvents() {
+  const { events, family, photos } = await api('/api/events');
+  // ?folder=<event key>&photos=320-418 opens one folder, optionally only those photos.
+  const link = new URLSearchParams(location.search);
+  const only = events.find((e) => e.eventKey === link.get('folder'));
+  if (only) {
+    const [from, to] = (link.get('photos') ?? `1-${only.thumbs.length}`).split('-').map(Number);
+    only.thumbs = only.thumbs.slice(from - 1, to ?? from);
+  }
+  const done = new Set(events.filter((e) => e.confirmed !== undefined).map((e) => e.eventKey));
+  const total = events.reduce((sum, e) => sum + e.count, 0);
+  const progress = (ev) => {
+    if (ev) done.add(ev.eventKey);
+    const files = events.reduce((sum, e) => sum + (done.has(e.eventKey) ? e.count : 0), 0);
+    note(`${done.size} of ${events.length} events done · ${Math.round((100 * files) / (total || 1))}% of files`);
+  };
+  progress();
+  const familyBox = el('textarea', { rows: 4, value: family, placeholder: 'Where you lived, where the grandparents are, usual holiday spots…' });
+  const saveFamily = el('button', { type: 'button', textContent: 'Save family note' });
+  saveFamily.onclick = async () => {
+    try {
+      await api('/api/family', { note: familyBox.value });
+      saveFamily.textContent = 'Saved ✓';
+      setTimeout(() => { saveFamily.textContent = 'Save family note'; }, 1500);
+    } catch (err) { fail(err); }
+  };
+  const familyCard = el('section', {}, el('h2', { textContent: 'About the family' }), familyBox, el('div', { className: 'row' }, saveFamily));
+  $('#main').replaceChildren(...(only ? [] : [familyCard]), ...(only ? [only] : events).map((ev) => eventCard(ev, progress, photos)));
+  if (only) $('#main .show-all')?.click();
+  await showSuggestions();
+}
+
+async function showSuggestions() {
+  const { suggestions } = await api('/api/suggestions');
+  for (const section of document.querySelectorAll('section[data-key]')) section.showSuggestion(suggestions[section.dataset.key]);
+}
+setInterval(() => showSuggestions().catch(fail), 30000);
+
+async function showFlagged() {
+  const { flagged } = await api('/api/flagged');
+  const count = () => {
+    const n = (d) => flagged.filter((f) => f.decision === d).length;
+    note(`${flagged.length} flagged · ${n('exclude')} excluded · ${n('keep')} kept · ${n(null)} to decide`);
+  };
+  count();
+  const card = (f) => {
+    const node = el('div', { className: `item ${f.decision ?? ''}` });
+    const buttons = [['exclude', 'Exclude'], ['keep', 'Keep']].map(([decision, label]) => {
+      const b = el('button', { type: 'button', textContent: label, className: f.decision === decision ? 'on' : '' });
+      b.onclick = async () => {
+        try {
+          await api('/api/decision', { id: f.id, decision });
+          f.decision = decision;
+          node.className = `item ${decision}`;
+          for (const other of buttons) other.className = other === b ? 'on' : '';
+          count();
+        } catch (err) { fail(err); }
+      };
+      return b;
+    });
+    node.append(thumb(f.id), el('div', { className: 'muted', textContent: `${f.reason} · ${f.score.toFixed(2)}` }), el('div', { className: 'row' }, ...buttons));
+    return node;
+  };
+  const sorted = [...flagged].sort((a, b) => a.reason.localeCompare(b.reason) || b.score - a.score);
+  $('#main').replaceChildren(sorted.length ? el('div', { className: 'grid' }, ...sorted.map(card)) : el('p', { textContent: 'Nothing flagged. Run the pre-filter first.' }));
+}
+
+for (const [tab, show] of [['#tab-events', showEvents], ['#tab-flagged', showFlagged]]) {
+  $(tab).onclick = () => {
+    for (const b of document.querySelectorAll('header button')) b.classList.toggle('on', b.matches(tab));
+    show().catch(fail);
+  };
+}
+new ResizeObserver(() => document.body.style.setProperty('--top', `${$('header').offsetHeight}px`)).observe($('header'));
+$('#tab-events').click();
+</script>

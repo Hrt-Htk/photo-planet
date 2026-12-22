@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import exifr from 'exifr';
@@ -44,6 +44,30 @@ export interface EventPlaceEntry {
   matchStatus: 'matched' | 'ambiguous' | 'unmatched';
   needsReview: boolean;
   candidates?: PlaceMatch[];
+  /** Set by the owner on the review page. Only `true` places are applied; otherwise lat/lon are a suggestion. */
+  confirmed?: boolean;
+  /** The owner's free-text memory of the event, a hint for later place suggestions. */
+  note?: string;
+}
+
+export const NOTES_FILE = 'review-notes.json';
+
+export interface PhotoPlace {
+  lat: number;
+  lon: number;
+  city: string;
+  country: string;
+}
+
+/** The owner's general family note, and notes or places for single photos (by item id). */
+export interface ReviewNotes {
+  family: string;
+  photos: Record<string, { note?: string; place?: PhotoPlace }>;
+}
+
+export function readNotes(dataDir: string): ReviewNotes {
+  const file = path.join(dataDir, NOTES_FILE);
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as ReviewNotes) : { family: '', photos: {} };
 }
 
 export interface EventPlacesFile {
@@ -57,6 +81,37 @@ export interface EventPlacesFile {
     totalFiles: number;
   };
   events: EventPlaceEntry[];
+}
+
+/** The review page's junk decisions, by media id. Kept apart from the database so `--resume` honours them. */
+export type Decisions = Record<string, 'exclude' | 'keep'>;
+export const DECISIONS_FILE = 'review-decisions.json';
+
+export function readDecisions(dataDir: string): Decisions {
+  const file = path.join(dataDir, DECISIONS_FILE);
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Decisions) : {};
+}
+
+export function writeJsonAtomic(file: string, value: unknown): void {
+  const tmp = `${file}.part.${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
+    renameSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+export function summarizeEvents(events: EventPlaceEntry[], totalFiles: number): EventPlacesFile['summary'] {
+  const count = (status: EventPlaceEntry['matchStatus']) => events.filter((e) => e.matchStatus === status).length;
+  return {
+    totalEvents: events.length,
+    matched: count('matched'),
+    ambiguous: count('ambiguous'),
+    unmatched: count('unmatched'),
+    needsReview: events.filter((e) => e.needsReview).length,
+    totalFiles,
+  };
 }
 
 // ---------------------------------------------------------------- CSV parsing
@@ -448,39 +503,14 @@ export async function extractEvents(opts: {
     (a, b) => Number(b.needsReview) - Number(a.needsReview) || b.count - a.count || a.eventKey.localeCompare(b.eventKey),
   );
 
-  let matched = 0;
-  let ambiguous = 0;
-  let unmatched = 0;
-  let needsReview = 0;
-  for (const ev of events) {
-    if (ev.matchStatus === 'matched') matched++;
-    else if (ev.matchStatus === 'ambiguous') ambiguous++;
-    else unmatched++;
-    if (ev.needsReview) needsReview++;
-  }
-
   const result: EventPlacesFile = {
     generatedAt: new Date().toISOString(),
-    summary: {
-      totalEvents: events.length,
-      matched,
-      ambiguous,
-      unmatched,
-      needsReview,
-      totalFiles,
-    },
+    summary: summarizeEvents(events, totalFiles),
     events,
   };
 
   await mkdir(path.dirname(opts.outFile), { recursive: true });
-  const tmpOut = `${opts.outFile}.part.${process.pid}`;
-  try {
-    await writeFile(tmpOut, JSON.stringify(result, null, 2) + '\n', 'utf8');
-    await rename(tmpOut, opts.outFile);
-  } catch (err) {
-    await rm(tmpOut, { force: true });
-    throw err;
-  }
+  writeJsonAtomic(opts.outFile, result);
   return result;
 }
 
@@ -862,8 +892,10 @@ function resolveEventMetadata(params: {
   eventKey: string;
   excluded: boolean;
   places: Places;
+  /** A place the owner gave this one item; it beats the event's, not the camera's. */
+  own?: PhotoPlace;
 }) {
-  const { exifLoc, ev, fallbackEventName, eventKey, excluded, places } = params;
+  const { own, exifLoc, ev, fallbackEventName, eventKey, excluded, places } = params;
   let lat: number | null = null;
   let lon: number | null = null;
   let locationSource: LocationSource | null = null;
@@ -882,7 +914,10 @@ function resolveEventMetadata(params: {
       placeCity = looked.city;
       placeCountry = looked.country;
     }
-  } else if (ev && ev.lat !== null && ev.lon !== null) {
+  } else if (own) {
+    ({ lat, lon, city: placeCity, country: placeCountry } = own);
+    locationSource = 'manual';
+  } else if (ev?.confirmed && ev.lat !== null && ev.lon !== null) {
     lat = ev.lat;
     lon = ev.lon;
     locationSource = 'manual';
@@ -938,6 +973,8 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     ? loadEventPlaces(opts.eventPlacesPath, log)
     : { eventMap: new Map<string, EventPlaceEntry>(), invalidCount: 0 };
 
+  const decisions = readDecisions(opts.storage.root);
+  const { photos: ownPhotos } = readNotes(opts.storage.root);
   const csvRows = parseManifestCsv(await readFile(opts.manifestPath, 'utf8'));
   const candidates: ManifestRow[] = [];
   const seenCsvPaths = new Set<string>();
@@ -1009,7 +1046,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
         if (thumbOk && dispOk) {
           const { eventKey, eventName } = extractEventInfo(r.old_path, r.new_path);
           const ev = eventMap.get(eventKey);
-          const excluded = isUnsortedDateExcluded(r.new_path);
+          const excluded = isUnsortedDateExcluded(r.new_path) || decisions[existing.id] === 'exclude';
           const noDateFolder = isUnsortedNoDate(r.new_path);
           const exifLoc =
             existing.location_source === 'exif' && existing.lat !== null && existing.lon !== null
@@ -1021,6 +1058,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
                 }
               : null;
           const evNext = resolveEventMetadata({
+            own: ownPhotos[existing.id]?.place,
             exifLoc,
             ev,
             fallbackEventName: eventName,
@@ -1078,7 +1116,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     const ext = path.posix.extname(rel).toLowerCase();
     const { eventKey, eventName } = extractEventInfo(row.old_path, row.new_path);
     const ev = eventMap.get(eventKey);
-    const excluded = isUnsortedDateExcluded(row.new_path);
+    const excluded = isUnsortedDateExcluded(row.new_path) || decisions[id] === 'exclude';
     const noDateFolder = isUnsortedNoDate(row.new_path);
 
     try {
@@ -1093,6 +1131,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
         noExifFallback: noDateFolder,
       });
       const evMeta = resolveEventMetadata({
+        own: ownPhotos[id]?.place,
         exifLoc: meta.lat !== null && meta.lon !== null ? { lat: meta.lat, lon: meta.lon } : null,
         ev,
         fallbackEventName: eventName,
