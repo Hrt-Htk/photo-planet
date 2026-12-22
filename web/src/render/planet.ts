@@ -135,7 +135,14 @@ export class PlanetRenderer {
   static clearingsFor(spots: { lat: number; lon: number }[]): Uint8Array {
     const grid = new Uint8Array(CLEAR_W * CLEAR_H);
     const ry = (CLEAR_RADIUS_DEG / 180) * CLEAR_H; // radius in grid rows
+    const seen = new Set<number>();
     for (const { lat, lon } of spots) {
+      const qLat = Math.round(lat * 100);
+      let qLon = Math.round(lon * 100);
+      if (qLon === 18000) qLon = -18000;
+      const key = (qLat + 9000) * 40000 + (qLon + 18000);
+      if (seen.has(key)) continue;
+      seen.add(key);
       const cy = ((90 - lat) / 180) * CLEAR_H;
       const cx = ((lon + 180) / 360) * CLEAR_W;
       const cos = Math.max(0.05, Math.cos(lat * DEG));
