@@ -12,6 +12,7 @@ function numberFrom(value: string | undefined, fallback: number): number {
 export interface Config {
   port: number;
   dataDir: string;
+  mediaRoot: string | undefined;
   appPassword: string | undefined;
   sessionSecret: string;
   sessionSecretIsRandom: boolean;
@@ -27,6 +28,7 @@ export interface Config {
 export const config: Config = {
   port: numberFrom(env.PORT, 3000),
   dataDir: path.resolve(env.DATA_DIR ?? './data'),
+  mediaRoot: env.MEDIA_ROOT?.trim() ? path.resolve(env.MEDIA_ROOT.trim()) : undefined,
   appPassword: env.APP_PASSWORD || undefined,
   sessionSecret: env.SESSION_SECRET || randomBytes(32).toString('hex'),
   sessionSecretIsRandom: !env.SESSION_SECRET,

@@ -1,10 +1,27 @@
 import type { DB } from '../db.js';
-import type { LocationSource, MediaRow, Status } from './types.js';
+import type { LocationSource, MediaRow, SourceKind, Status } from './types.js';
 
 export type NewMedia = Omit<
   MediaRow,
-  'status' | 'error' | 'thumb_path' | 'display_path' | 'phash' | 'color_sig' | 'dedupe_pending'
+  | 'status'
+  | 'error'
+  | 'thumb_path'
+  | 'display_path'
+  | 'phash'
+  | 'color_sig'
+  | 'dedupe_pending'
+  | 'source_kind'
+  | 'event_name'
+  | 'event_key'
+  | 'place_city'
+  | 'place_country'
+  | 'place_region'
+  | 'is_home'
+  | 'game_eligible'
+  | 'camera_model'
 >;
+
+export type NasMediaInput = Omit<MediaRow, 'phash' | 'color_sig' | 'dedupe_pending' | 'source_kind'>;
 
 /** All SQL for the media table. */
 export class MediaRepo {
@@ -20,6 +37,57 @@ export class MediaRepo {
       )
       .run(row);
     return this.get(row.id)!;
+  }
+
+  upsertNas(row: NasMediaInput): MediaRow {
+    const cols = [
+      'id',
+      'original_name',
+      'mime',
+      'kind',
+      'size',
+      'sha256',
+      'lat',
+      'lon',
+      'location_source',
+      'taken_at',
+      'taken_subsec',
+      'uploaded_at',
+      'width',
+      'height',
+      'duration',
+      'status',
+      'error',
+      'original_path',
+      'thumb_path',
+      'display_path',
+      'event_name',
+      'event_key',
+      'place_city',
+      'place_country',
+      'place_region',
+      'is_home',
+      'game_eligible',
+      'camera_model',
+    ] as const;
+    const set = cols
+      .filter((c) => c !== 'id' && c !== 'original_path')
+      .map((c) => `${c} = @${c}`)
+      .join(', ');
+    this.db
+      .prepare(
+        `INSERT INTO media (${cols.join(', ')}, source_kind, dedupe_pending)
+         VALUES (${cols.map((c) => `@${c}`).join(', ')}, 'nas', 0)
+         ON CONFLICT(id) DO UPDATE SET ${set}, source_kind = 'nas', dedupe_pending = 0`,
+      )
+      .run(row);
+    return this.get(row.id)!;
+  }
+
+  findByOriginalPath(originalPath: string, sourceKind: SourceKind = 'nas'): MediaRow | undefined {
+    return this.db
+      .prepare('SELECT * FROM media WHERE original_path = ? AND source_kind = ? LIMIT 1')
+      .get(originalPath, sourceKind) as MediaRow | undefined;
   }
 
   /** Put back a complete row exactly as it was (undoing a merge). */
@@ -44,24 +112,26 @@ export class MediaRepo {
       .all() as MediaRow[];
   }
 
-  /** Ready items whose thumbnail hasn't been fingerprinted yet (made before duplicate detection). */
+  /** Ready uploads whose thumbnail hasn't been fingerprinted yet (made before duplicate detection). */
   idsWithoutFingerprint(): string[] {
     return (
       this.db
-        .prepare("SELECT id FROM media WHERE status = 'ready' AND thumb_path IS NOT NULL AND phash IS NULL")
+        .prepare("SELECT id FROM media WHERE source_kind = 'upload' AND status = 'ready' AND thumb_path IS NOT NULL AND phash IS NULL")
         .all() as { id: string }[]
     ).map((r) => r.id);
   }
 
-  /** Other fingerprinted items of the same kind: candidates for being a duplicate. */
+  /** Other fingerprinted uploads of the same kind: candidates for being a duplicate. */
   fingerprinted(kind: MediaRow['kind'], exceptId: string): MediaRow[] {
     return this.db
-      .prepare('SELECT * FROM media WHERE kind = ? AND length(phash) > 0 AND color_sig IS NOT NULL AND id != ?')
+      .prepare("SELECT * FROM media WHERE source_kind = 'upload' AND kind = ? AND length(phash) > 0 AND color_sig IS NOT NULL AND id != ?")
       .all(kind, exceptId) as MediaRow[];
   }
 
   idsWithStatus(status: Status): string[] {
-    return (this.db.prepare('SELECT id FROM media WHERE status = ?').all(status) as { id: string }[]).map((r) => r.id);
+    return (
+      this.db.prepare("SELECT id FROM media WHERE source_kind = 'upload' AND status = ?").all(status) as { id: string }[]
+    ).map((r) => r.id);
   }
 
   setLocation(id: string, lat: number | null, lon: number | null, source: LocationSource | null): void {

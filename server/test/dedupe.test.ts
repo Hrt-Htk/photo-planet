@@ -82,6 +82,15 @@ function row(fields: Partial<MediaRow>): MediaRow {
     phash: 'ffff0000ffff0000',
     color_sig: '00'.repeat(48),
     dedupe_pending: 0,
+    source_kind: 'upload',
+    event_name: null,
+    event_key: null,
+    place_city: null,
+    place_country: null,
+    place_region: null,
+    is_home: 0,
+    game_eligible: 1,
+    camera_model: null,
     ...fields,
   };
 }
