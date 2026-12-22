@@ -10,6 +10,7 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
   `terrain.pmtiles` in `DATA_DIR/maps` to zoom smoothly from the pixel planet
   down to towns, roads, rivers, terrain relief and houses, with town labels and
   OpenStreetMap / Mapterhorn credits.
+- Result screen: the globe frames the real place and every guess, near or far.
 - Library import: an event can set its real `year`, used when its items have no date
   or a date in another year.
 

@@ -44,6 +44,31 @@ export function toVec(lat: number, lon: number): [number, number, number] {
   return [Math.cos(p) * Math.sin(l), Math.sin(p), Math.cos(p) * Math.cos(l)];
 }
 
+/** Smallest circle on the globe around all points: its centre, and its radius in degrees. */
+export function enclosingCircle(points: { lat: number; lon: number }[]): { lat: number; lon: number; deg: number } {
+  const vecs = points.map((p) => toVec(p.lat, p.lon));
+  let c = vecs[0]!;
+  const farthest = () => vecs.reduce((a, b) => (dot(c, b) < dot(c, a) ? b : a));
+  // step towards the farthest point, less each time (Badoiu-Clarkson)
+  for (let i = 1; i <= 500; i++) {
+    const f = farthest();
+    const [x, y, z] = c.map((v, k) => v + (f[k]! - v) / (i + 1)) as [number, number, number];
+    const len = Math.hypot(x, y, z) || 1;
+    c = [x / len, y / len, z / len];
+  }
+  const f = farthest();
+  const half = Math.hypot(c[0] - f[0], c[1] - f[1], c[2] - f[2]) / 2;
+  return {
+    lat: Math.asin(clamp(c[1], -1, 1)) / DEG,
+    lon: Math.atan2(c[0], c[2]) / DEG,
+    deg: (2 * Math.asin(Math.min(1, half))) / DEG,
+  };
+}
+
+function dot(a: [number, number, number], b: [number, number, number]): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
 /**
  * Project lat/lon to art-pixel screen coordinates. `z` > 0 means on the
  * visible hemisphere (z is the depth towards the viewer, 0..1).
