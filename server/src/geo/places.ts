@@ -24,7 +24,7 @@ export function normalizeName(s: string): string {
 export interface Place {
   /** Town or city, e.g. "Osaka". Null out at sea, in the wilderness, etc. */
   city: string | null;
-  /** Country name in English, e.g. "Japan". */
+  /** Country name in French, e.g. "Japon". */
   country: string | null;
 }
 
@@ -46,7 +46,7 @@ export function coverKm(population: number, rank = ''): number {
   return rank === 'C' ? Math.max(base, 7) : rank === 'A' ? Math.max(base, 4) : base;
 }
 
-const countryNames = new Intl.DisplayNames(['en'], { type: 'region' });
+const countryNames = new Intl.DisplayNames(['fr'], { type: 'region' });
 
 /**
  * Offline reverse geocoding from bundled GeoNames towns (1,000+ people) and a

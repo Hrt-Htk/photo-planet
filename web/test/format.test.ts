@@ -11,16 +11,16 @@ describe('upload days (feed)', () => {
     expect(uploadDayKey(item('not a date'))).toBe('');
   });
 
-  it('says Today and Yesterday, then dates', () => {
+  it("says Aujourd'hui and Hier, then dates", () => {
     const now = new Date(2026, 10, 6, 9, 0);
-    expect(formatUploadDay('2026-11-06', now)).toBe('Today');
-    expect(formatUploadDay('2026-11-05', now)).toBe('Yesterday');
-    expect(formatUploadDay('2026-11-04', now)).toBe('4 Nov 2026');
-    expect(formatUploadDay('', now)).toBe('Some time ago');
+    expect(formatUploadDay('2026-11-06', now)).toBe("Aujourd'hui");
+    expect(formatUploadDay('2026-11-05', now)).toBe('Hier');
+    expect(formatUploadDay('2026-11-04', now)).toBe('4 nov. 2026');
+    expect(formatUploadDay('', now)).toBe('Il y a quelque temps');
   });
 
   it('works across month and year boundaries', () => {
-    expect(formatUploadDay('2025-12-31', new Date(2026, 0, 1, 8))).toBe('Yesterday');
+    expect(formatUploadDay('2025-12-31', new Date(2026, 0, 1, 8))).toBe('Hier');
   });
 
   it('sorts newest upload first', () => {

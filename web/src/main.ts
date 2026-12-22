@@ -43,7 +43,9 @@ let clearClouds = (() => {
 const cloudButton = h('button.icon-button.cloud-toggle', { onclick: () => toggleClouds() }, icon('cloud'));
 function renderCloudButton() {
   cloudButton.setAttribute('aria-pressed', String(clearClouds));
-  const label = clearClouds ? 'Clouds part over your photos (tap to keep them everywhere)' : 'Clouds everywhere (tap to clear them over your photos)';
+  const label = clearClouds
+    ? 'Nuages écartés autour de tes photos (touche pour les garder partout)'
+    : 'Nuages partout (touche pour les écarter autour de tes photos)';
   cloudButton.setAttribute('aria-label', label);
   cloudButton.title = label;
 }
@@ -59,7 +61,7 @@ function toggleClouds() {
   }
   renderCloudButton();
   applyClearings();
-  toast.show(clearClouds ? 'Clouds part over your photos' : 'Clouds everywhere', undefined, 2500);
+  toast.show(clearClouds ? 'Nuages écartés autour de tes photos' : 'Nuages partout', undefined, 2500);
 }
 renderCloudButton();
 
@@ -69,20 +71,24 @@ const motionButton = h('button.icon-button.motion-toggle', { onclick: () => moti
 function renderMotionButton() {
   motionButton.setAttribute('aria-pressed', String(motion.reduced));
   const label = motion.reduced
-    ? 'Reduce motion is on: a still planet and sky (tap for twinkling stars and a slowly turning planet)'
-    : 'Reduce motion is off (tap to keep the planet and sky still)';
+    ? 'Réduction des animations activée : planète et ciel immobiles (touche pour animer les étoiles et la planète)'
+    : 'Animations activées (touche pour garder la planète et le ciel immobiles)';
   motionButton.setAttribute('aria-label', label);
   motionButton.title = label;
 }
 motion.onChange((reduced) => {
   renderMotionButton();
   scene.invalidate();
-  toast.show(reduced ? 'Reduce motion on: a still planet and sky' : 'Motion on: twinkling stars, drifting clouds, a turning planet', undefined, 2500);
+  toast.show(
+    reduced ? 'Animations réduites : planète et ciel immobiles' : 'Animations activées : étoiles scintillantes, nuages et planète',
+    undefined,
+    2500,
+  );
 });
 renderMotionButton();
 const feedButton = h(
   'button.icon-button.feed-toggle',
-  { 'aria-label': 'Recent uploads', title: 'Recent uploads', onclick: () => openFeed() },
+  { 'aria-label': 'Envois récents', title: 'Envois récents', onclick: () => openFeed() },
   icon('feed'),
 );
 ui.append(h('div.corner-buttons', {}, feedButton, motionButton, cloudButton));
@@ -90,13 +96,15 @@ const coarse = matchMedia('(pointer: coarse)').matches;
 const emptyHint = h(
   'p.empty-hint',
   { hidden: true },
-  coarse ? 'A quiet little planet. Tap + to add your first photo' : 'A quiet little planet. Drop a photo here, or press +',
+  coarse
+    ? 'Une petite planète tranquille. Touche + pour ajouter ta première photo'
+    : 'Une petite planète tranquille. Dépose une photo ici, ou appuie sur +',
 );
 ui.append(unplacedButton, emptyHint);
 
 const gallery = new Gallery(ui);
 const viewer = new Viewer(document.body);
-const uploader = new Uploader(ui);
+let uploader: Uploader | null = null;
 const placing = new Placing(ui);
 const toast = new Toast(ui);
 const login = new Login(document.body);
@@ -108,7 +116,7 @@ store.subscribe((items) => {
   if (scene.pins.setItems(store.placed)) applyClearings();
   const unplaced = store.unplaced.length;
   unplacedButton.hidden = unplaced === 0;
-  unplacedButton.textContent = `${unplaced} unplaced`;
+  unplacedButton.textContent = `${unplaced} sans lieu`;
   if (placing.active && placing.items.some((i) => !store.get(i.id))) placing.cancel();
   emptyHint.hidden = items.length > 0;
   gallery.update(items);
@@ -226,10 +234,10 @@ async function placeItems(lat: number, lon: number) {
     const placed = await api.setLocations(items.map((i) => i.id), lat, lon);
     store.upsert(...placed);
     const place = placeName(placed);
-    const what = placed.length === 1 ? 'Placed' : `Placed ${placed.length}`;
-    toast.show(place ? `${what} in ${place}` : what, { label: 'undo', run: () => void restore(before) });
+    const what = placed.length === 1 ? 'Placé' : `${placed.length} placés`;
+    toast.show(place ? `${what} à ${place}` : what, { label: 'annuler', run: () => void restore(before) });
   } catch (err) {
-    toast.show(`Couldn't place ${items.length === 1 ? 'it' : 'them'}: ${(err as Error).message}`);
+    toast.show(`Impossible de placer ${items.length === 1 ? "l'élément" : 'les éléments'} : ${(err as Error).message}`);
   }
 }
 
@@ -246,19 +254,19 @@ async function restore(before: { id: string; lat: number | null; lon: number | n
       store.upsert(...(await api.setLocations(group.map((b) => b.id), lat, lon)));
     }
   } catch (err) {
-    toast.show(`Couldn't undo: ${(err as Error).message}`);
+    toast.show(`Impossible d'annuler : ${(err as Error).message}`);
   }
 }
 
 async function unplace(item: MediaItem) {
   try {
     store.upsert(await api.setLocation(item.id, null, null));
-    toast.show('Moved to unplaced', {
-      label: 'undo',
+    toast.show('Déplacé dans sans lieu', {
+      label: 'annuler',
       run: () => void api.setLocation(item.id, item.lat, item.lon).then((i) => store.upsert(i)),
     });
   } catch (err) {
-    toast.show(`Couldn't change it: ${(err as Error).message}`);
+    toast.show(`Impossible de modifier : ${(err as Error).message}`);
   }
 }
 
@@ -266,9 +274,9 @@ async function removeMany(items: MediaItem[]) {
   try {
     const { deleted } = await api.removeMany(items.map((i) => i.id));
     store.remove(...items.map((i) => i.id));
-    toast.show(deleted === 1 ? 'Deleted' : `Deleted ${deleted}`);
+    toast.show(deleted === 1 ? 'Supprimé' : `${deleted} supprimés`);
   } catch (err) {
-    toast.show(`Couldn't delete them: ${(err as Error).message}`);
+    toast.show(`Impossible de supprimer : ${(err as Error).message}`);
   }
 }
 
@@ -276,19 +284,11 @@ async function remove(item: MediaItem) {
   try {
     await api.remove(item.id);
     store.remove(item.id);
-    toast.show('Deleted');
+    toast.show('Supprimé');
   } catch (err) {
-    toast.show(`Couldn't delete it: ${(err as Error).message}`);
+    toast.show(`Impossible de supprimer : ${(err as Error).message}`);
   }
 }
-
-viewer.actionsFor = (item) => [
-  item.lat === null
-    ? { label: 'place', icon: 'pin', run: (i) => startPlacing([i]) }
-    : { label: 'move', icon: 'pin', run: (i) => startPlacing([i]) },
-  ...(item.lat !== null ? [{ label: 'unplace', icon: 'unpin' as const, run: unplace }] : []),
-  { label: 'delete', icon: 'trash', run: remove, confirm: 'sure?', danger: true },
-];
 
 scene.onHover = (x, y) => {
   if (placing.active) {
@@ -334,13 +334,6 @@ scene.onFrame = positionHoverLabel;
 
 // ---------------------------------------------------------------- uploads
 
-uploader.onBatchDone = (added) => {
-  // show where the newest photo landed
-  const placed = added.filter((i) => i.lat !== null && i.lon !== null);
-  const last = placed[placed.length - 1];
-  if (last && !gallery.isOpen) scene.control.flyTo(last.lat!, last.lon!);
-};
-
 // Duplicates the server found among this page's uploads (a WhatsApp copy
 // replaced by its original, or the other way round): say so, with an undo.
 // Merges arrive one by one as items finish processing, so they gather into
@@ -355,11 +348,11 @@ store.onMerges = (mine) => {
   const n = group.length;
   const text =
     n > 1
-      ? `Removed ${n} duplicates`
+      ? `${n} doublons supprimés`
       : group[0]!.keptId === group[0]!.uploadId
-        ? 'Replaced an older copy'
-        : 'Already here: kept the better copy';
-  toast.show(text, { label: 'undo', run: () => void undoMerges(group) }, MERGE_TOAST_MS);
+        ? 'Ancienne copie remplacée'
+        : 'Déjà présent : meilleure copie conservée';
+  toast.show(text, { label: 'annuler', run: () => void undoMerges(group) }, MERGE_TOAST_MS);
 };
 
 async function undoMerges(merges: Merge[]) {
@@ -368,7 +361,7 @@ async function undoMerges(merges: Merge[]) {
     await api.undoMerges(merges.map((m) => m.id));
     await store.refresh();
   } catch (err) {
-    toast.show(`Couldn't undo: ${(err as Error).message}`);
+    toast.show(`Impossible d'annuler : ${(err as Error).message}`);
   }
 }
 
@@ -419,15 +412,39 @@ async function start() {
   appTitle = cfg.title;
   document.title = cfg.title;
   title.textContent = cfg.title;
+  gallery.readOnly = cfg.readOnly;
+  emptyHint.textContent = cfg.readOnly
+    ? 'Une petite planète tranquille.'
+    : coarse
+      ? 'Une petite planète tranquille. Touche + pour ajouter ta première photo'
+      : 'Une petite planète tranquille. Dépose une photo ici, ou appuie sur +';
+  if (!cfg.readOnly) {
+    viewer.actionsFor = (item) => [
+      item.lat === null
+        ? { label: 'placer', icon: 'pin', run: (i) => startPlacing([i]) }
+        : { label: 'déplacer', icon: 'pin', run: (i) => startPlacing([i]) },
+      ...(item.lat !== null ? [{ label: 'retirer le lieu', icon: 'unpin' as const, run: unplace }] : []),
+      { label: 'supprimer', icon: 'trash', run: remove, confirm: 'sûr ?', danger: true },
+    ];
+  }
   if (cfg.authRequired && !cfg.authenticated) await requireLogin();
   else await store.refresh();
+  if (!cfg.readOnly && !uploader) {
+    uploader = new Uploader(ui);
+    uploader.onBatchDone = (added) => {
+      // show where the newest photo landed
+      const placed = added.filter((i) => i.lat !== null && i.lon !== null);
+      const last = placed[placed.length - 1];
+      if (last && !gallery.isOpen) scene.control.flyTo(last.lat!, last.lon!);
+    };
+  }
   // open on the most recent memory
   const latest = [...store.placed].sort((a, b) => ((a.takenAt ?? a.uploadedAt) < (b.takenAt ?? b.uploadedAt) ? 1 : -1))[0];
   if (latest && scene.control.untouched) scene.control.flyTo(latest.lat, latest.lon, scene.control.zoom, 1.6);
 }
 start().catch((err) => {
   console.error(err);
-  toast.show("Couldn't reach the planet. Is the server running?", undefined, 60_000);
+  toast.show('Impossible de joindre la planète. Le serveur est-il lancé ?', undefined, 60_000);
 });
 
 Object.assign(window, { scene, store, viewer });

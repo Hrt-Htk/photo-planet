@@ -47,6 +47,7 @@ export interface AppConfig {
   authRequired: boolean;
   authenticated: boolean;
   maxUploadMb: number;
+  readOnly: boolean;
 }
 
 export class HttpError extends Error {
@@ -137,9 +138,9 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
       const body = xhr.response as { results?: UploadResult[]; error?: string } | null;
       const result = body?.results?.[0];
       if (result) resolve(result);
-      else resolve({ name: file.name, error: body?.error ?? `upload failed (${xhr.status})` });
+      else resolve({ name: file.name, error: body?.error ?? `échec de l'envoi (${xhr.status})` });
     };
-    xhr.onerror = () => resolve({ name: file.name, error: 'network error' });
+    xhr.onerror = () => resolve({ name: file.name, error: 'erreur réseau' });
     const form = new FormData();
     form.append('file', file, file.name);
     xhr.send(form);

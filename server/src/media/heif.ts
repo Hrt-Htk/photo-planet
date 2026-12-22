@@ -31,7 +31,7 @@ export async function heifToJpeg(
     try {
       if (decoder === 'heif-dec' || decoder === 'heif-convert') {
         if (!(await hasTool(decoder, '--version', true))) {
-          failures.push(`${decoder}: not installed`);
+          failures.push(`${decoder}: non installé`);
           continue;
         }
         await run(decoder, ['-q', '90', input, output], { timeoutMs: 120_000, signal: opts.signal });
@@ -48,7 +48,7 @@ export async function heifToJpeg(
       await rm(output, { force: true });
     }
   }
-  throw new Error(`could not decode this HEIC (${failures.join('; ')})`);
+  throw new Error(`impossible de décoder ce HEIC (${failures.join('; ')})`);
 }
 
 /** Files with several top-level images come out as name-1.jpg, name-2.jpg… keep the first. */
@@ -57,7 +57,7 @@ async function pickPrimaryOutput(output: string) {
   const dir = path.dirname(output);
   const base = path.basename(output, '.jpg');
   const numbered = (await readdir(dir)).filter((f) => f.startsWith(`${base}-`) && f.endsWith('.jpg')).sort();
-  if (numbered.length === 0) throw new Error('produced no image');
+  if (numbered.length === 0) throw new Error('aucune image produite');
   await rename(path.join(dir, numbered[0]!), output);
   for (const extra of numbered.slice(1)) await rm(path.join(dir, extra), { force: true });
 }

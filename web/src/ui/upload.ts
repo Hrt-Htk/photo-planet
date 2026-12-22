@@ -33,7 +33,7 @@ export class Uploader {
       this.add([...(this.input.files ?? [])]);
       this.input.value = '';
     });
-    this.button = h('button.icon-button.upload-button', { 'aria-label': 'Add photos and videos', onclick: () => this.input.click() }, icon('plus'));
+    this.button = h('button.icon-button.upload-button', { 'aria-label': 'Ajouter des photos et vidéos', onclick: () => this.input.click() }, icon('plus'));
     parent.append(h('div.upload', {}, this.status, this.button), this.input, this.bar);
     this.attachDrop();
   }
@@ -64,7 +64,7 @@ export class Uploader {
         }
       } else {
         this.failed++;
-        this.lastError = result.error ?? 'upload failed';
+        this.lastError = result.error ?? "échec de l'envoi";
         console.warn(`upload of ${result.name} failed: ${result.error}`);
       }
     }
@@ -73,9 +73,9 @@ export class Uploader {
     const added = this.added;
     const dupes = this.total - this.failed - added.length;
     this.status.textContent = [
-      added.length && `${added.length} added`,
-      dupes && `${dupes} already here`,
-      this.failed && `${this.failed} failed (${this.lastError})`,
+      added.length && `${added.length} ${added.length === 1 ? 'ajouté' : 'ajoutés'}`,
+      dupes && `${dupes} déjà ${dupes === 1 ? 'présent' : 'présents'}`,
+      this.failed && `${this.failed} en échec (${this.lastError})`,
     ]
       .filter(Boolean)
       .join(' · ');

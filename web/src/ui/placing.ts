@@ -27,8 +27,8 @@ export class Placing {
   constructor(parent: HTMLElement) {
     this.input = h('input.placing-input', {
       type: 'search',
-      placeholder: 'or type a town…',
-      'aria-label': 'Search for a town or city',
+      placeholder: 'ou tape une ville…',
+      'aria-label': 'Rechercher une ville',
       autocomplete: 'off',
       autocapitalize: 'words',
       spellcheck: 'false',
@@ -47,7 +47,7 @@ export class Placing {
         {},
         this.thumbs,
         this.heading,
-        h('button.icon-button.placing-cancel', { 'aria-label': 'Cancel', onclick: () => this.cancel() }, icon('close')),
+        h('button.icon-button.placing-cancel', { 'aria-label': 'Annuler', onclick: () => this.cancel() }, icon('close')),
       ),
       h('div.placing-search', {}, this.input),
       this.list,
@@ -66,7 +66,9 @@ export class Placing {
       ...(items.length > 3 ? [h('span.placing-more', {}, `+${items.length - 3}`)] : []),
     );
     this.heading.textContent =
-      items.length === 1 ? 'Tap the planet where this was taken' : `Tap the planet where these ${items.length} were taken`;
+      items.length === 1
+        ? 'Touche la planète où cela a été pris'
+        : `Touche la planète où ces ${items.length} éléments ont été pris`;
     this.input.value = '';
     this.setMatches([]);
     this.el.hidden = false;
@@ -134,7 +136,7 @@ export class Placing {
           ),
         ),
       ),
-      ...(typed && !matches.length ? [h('li.placing-none', {}, 'No town by that name')] : []),
+      ...(typed && !matches.length ? [h('li.placing-none', {}, 'Aucune ville de ce nom')] : []),
     );
     this.list.hidden = !typed;
     this.input.setAttribute('aria-expanded', String(matches.length > 0));

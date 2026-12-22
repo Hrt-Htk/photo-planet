@@ -11,14 +11,14 @@ function ranked(values: string[]): string[] {
 
 function list(names: string[]): string {
   if (names.length === 1) return names[0]!;
-  if (names.length <= 3) return `${names.slice(0, -1).join(', ')} & ${names[names.length - 1]}`;
-  return `${names[0]}, ${names[1]} & ${names.length - 2} more`;
+  if (names.length <= 3) return `${names.slice(0, -1).join(', ')} et ${names[names.length - 1]}`;
+  return `${names[0]}, ${names[1]} et ${names.length - 2} autres`;
 }
 
 /**
  * Words for where some items were taken (place names come from the server):
- *   full:  "Osaka, Japan" · "Tokyo & Osaka, Japan" · "Japan & South Korea"
- *   short: "Osaka" · "Tokyo & Osaka" (for small labels on the map)
+ *   full:  "Osaka, Japon" · "Tokyo et Osaka, Japon" · "Japon et Corée du Sud"
+ *   short: "Osaka" · "Tokyo et Osaka" (for small labels on the map)
  * Empty string when nothing is known (e.g. open sea).
  */
 export function placeName(items: Placed[], style: 'full' | 'short' = 'full'): string {
@@ -26,7 +26,7 @@ export function placeName(items: Placed[], style: 'full' | 'short' = 'full'): st
   const countries = ranked(places.map((p) => p.country).filter((c): c is string => !!c));
   const cities = ranked(places.map((p) => p.city).filter((c): c is string => !!c));
   if (countries.length > 1) {
-    return countries.length === 2 ? `${countries[0]} & ${countries[1]}` : `${countries.length} countries`;
+    return countries.length === 2 ? `${countries[0]} et ${countries[1]}` : `${countries.length} pays`;
   }
   const country = countries[0];
   if (!cities.length) return country ?? '';

@@ -71,6 +71,21 @@ export function buildApp(overrides: Partial<Config> = {}) {
   app.register(fastifyCookie, { secret: config.sessionSecret });
   registerAuth(app, config);
 
+  if (config.readOnlyMode) {
+    app.addHook('onRequest', async (req, reply) => {
+      const urlPath = req.url.split('?')[0]!;
+      if (
+        req.method !== 'GET' &&
+        req.method !== 'HEAD' &&
+        req.method !== 'OPTIONS' &&
+        urlPath !== '/api/login' &&
+        urlPath !== '/api/logout'
+      ) {
+        return reply.code(403).send({ error: 'mode lecture seule activé' });
+      }
+    });
+  }
+
   app.register(fastifyMultipart, {
     limits: { fileSize: Math.round(config.maxUploadMb * 1024 * 1024), files: 100, fields: 10 },
   });
@@ -85,6 +100,7 @@ export function buildApp(overrides: Partial<Config> = {}) {
     authRequired: Boolean(config.appPassword),
     authenticated: req.authed,
     maxUploadMb: config.maxUploadMb,
+    readOnly: config.readOnlyMode,
   }));
 
   app.register(async (scope) => mediaRoutes(scope, ctx));

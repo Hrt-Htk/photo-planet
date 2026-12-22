@@ -1,6 +1,6 @@
 import type { MediaItem } from './api';
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 
 /**
  * The calendar date an item was taken, as the wall-clock date where it was
@@ -12,7 +12,7 @@ export function dayKey(item: MediaItem): string | null {
 }
 
 export function formatDay(key: string | null): string {
-  if (!key) return 'Undated';
+  if (!key) return 'Sans date';
   const [y, m, d] = key.split('-').map(Number) as [number, number, number];
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
@@ -39,8 +39,8 @@ export function describeItems(items: MediaItem[]): string {
   const photos = items.filter((i) => i.kind === 'photo').length;
   const videos = items.length - photos;
   if (!videos) return plural(photos, 'photo');
-  if (!photos) return plural(videos, 'video');
-  return `${plural(photos, 'photo')}, ${plural(videos, 'video')}`;
+  if (!photos) return plural(videos, 'vidéo');
+  return `${plural(photos, 'photo')}, ${plural(videos, 'vidéo')}`;
 }
 
 /** The local calendar day an item was uploaded, as YYYY-MM-DD (in the viewer's timezone). */
@@ -50,14 +50,14 @@ export function uploadDayKey(item: Pick<MediaItem, 'uploadedAt'>): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** "Today", "Yesterday" or "5 Nov 2026" for a YYYY-MM-DD local day. */
+/** "Aujourd'hui", "Hier" or "5 nov. 2026" for a YYYY-MM-DD local day. */
 export function formatUploadDay(key: string, now = new Date()): string {
-  if (!key) return 'Some time ago';
+  if (!key) return 'Il y a quelque temps';
   const today = uploadDayKey({ uploadedAt: now.toISOString() });
   const y = new Date(now);
   y.setDate(y.getDate() - 1);
-  if (key === today) return 'Today';
-  if (key === uploadDayKey({ uploadedAt: y.toISOString() })) return 'Yesterday';
+  if (key === today) return "Aujourd'hui";
+  if (key === uploadDayKey({ uploadedAt: y.toISOString() })) return 'Hier';
   return formatDay(key);
 }
 
