@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
+import fastifyCompress from '@fastify/compress';
 import fastifyCookie from '@fastify/cookie';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -28,6 +29,7 @@ export function buildApp(overrides: Partial<Config> = {}) {
   const db = openDb(storage.dbFile);
   const repo = new MediaRepo(db);
   const deduper = new Deduper(db, repo, storage, app.log, async (row) => {
+    if (row.source_kind === 'nas') return null;
     const meta = await extractMetadata(storage.abs(row.original_path), row.kind);
     return meta.takenSubsec;
   });
@@ -55,7 +57,7 @@ export function buildApp(overrides: Partial<Config> = {}) {
     void purge();
     purgeTimer = setInterval(() => void purge(), 6 * 3600_000).unref();
     // warm the place-name index so the first page load isn't the one waiting
-    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) setImmediate(() => ctx.places());
+    if (!config.readOnlyMode && process.env.NODE_ENV !== 'test' && !process.env.VITEST) setImmediate(() => ctx.places());
   });
   app.addHook('onClose', async () => {
     clearInterval(purgeTimer);
@@ -68,6 +70,7 @@ export function buildApp(overrides: Partial<Config> = {}) {
     reply.header('referrer-policy', 'same-origin');
   });
 
+  app.register(fastifyCompress, { global: true });
   app.register(fastifyCookie, { secret: config.sessionSecret });
   registerAuth(app, config);
 
@@ -102,7 +105,9 @@ export function buildApp(overrides: Partial<Config> = {}) {
   });
 
   // Media files (with range support, for video seeking). `serve: false`: only via reply.sendFile.
-  app.register(fastifyStatic, { root: storage.root, serve: false });
+  const mediaRoots =
+    config.mediaRoot && config.mediaRoot !== storage.root ? [storage.root, config.mediaRoot] : storage.root;
+  app.register(fastifyStatic, { root: mediaRoots, serve: false });
 
   app.get('/api/health', async () => ({ ok: true, version: config.version }));
 

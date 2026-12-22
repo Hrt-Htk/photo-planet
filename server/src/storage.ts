@@ -1,6 +1,45 @@
 import { mkdirSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { realpath, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+
+export class InvalidExternalPathError extends Error {}
+
+/**
+ * Resolve a relative path inside `MEDIA_ROOT` strictly read-only, rejecting
+ * `..`, absolute paths, null bytes, and symlinks that escape `mediaRoot`.
+ */
+export async function resolveMediaRootPath(
+  mediaRoot: string,
+  relPath: string,
+): Promise<{ root: string; rel: string; abs: string }> {
+  if (!relPath || relPath.includes('\0') || path.isAbsolute(relPath)) {
+    throw new InvalidExternalPathError('chemin externe invalide');
+  }
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, '/'));
+  if (
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../') ||
+    normalized.includes('/../') ||
+    path.isAbsolute(normalized)
+  ) {
+    throw new InvalidExternalPathError('chemin externe invalide');
+  }
+  const realRoot = await realpath(mediaRoot);
+  const candidate = path.resolve(realRoot, normalized);
+  if (!candidate.startsWith(realRoot + path.sep)) {
+    throw new InvalidExternalPathError('chemin externe hors racine');
+  }
+  const realTarget = await realpath(candidate);
+  if (!realTarget.startsWith(realRoot + path.sep)) {
+    throw new InvalidExternalPathError('lien symbolique hors racine');
+  }
+  const info = await stat(realTarget);
+  if (!info.isFile()) {
+    throw Object.assign(new Error('fichier introuvable'), { code: 'ENOENT' });
+  }
+  return { root: realRoot, rel: path.relative(realRoot, realTarget), abs: realTarget };
+}
 
 /** Layout of DATA_DIR. Everything the app writes at runtime lives under here. */
 export class Storage {
@@ -44,8 +83,8 @@ export class Storage {
     return path.join(this.trashDir, id);
   }
 
-  async removeItemFiles(id: string, originalRel: string): Promise<void> {
-    await rm(this.abs(originalRel), { force: true });
+  async removeItemFiles(id: string, originalRel: string, sourceKind: 'upload' | 'nas' = 'upload'): Promise<void> {
+    if (sourceKind !== 'nas') await rm(this.abs(originalRel), { force: true });
     await rm(this.derivedDirFor(id), { recursive: true, force: true });
   }
 }

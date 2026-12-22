@@ -172,7 +172,7 @@ export class Deduper {
   /** Fingerprint an item's thumbnail (and, for older photos, read the sub-second capture time). */
   async fingerprint(id: string): Promise<void> {
     const row = this.repo.get(id);
-    if (!row?.thumb_path) return;
+    if (!row?.thumb_path || row.source_kind === 'nas') return;
     try {
       const fp = await fingerprint(this.storage.abs(row.thumb_path));
       const fields: Partial<MediaRow> = { phash: fp.phash, color_sig: fp.color };
@@ -194,7 +194,7 @@ export class Deduper {
     return this.exclusive(async () => {
       const row = this.repo.get(id);
       if (!row) return null;
-      if (!row.dedupe_pending) return id;
+      if (row.source_kind === 'nas' || !row.dedupe_pending) return id;
       if (!row.phash) {
         this.repo.update(id, { dedupe_pending: 0 });
         return id;
@@ -427,6 +427,7 @@ export class Deduper {
    * a file already at its destination counts as moved.
    */
   private async moveFiles(row: MediaRow, direction: 'to-trash' | 'from-trash'): Promise<void> {
+    if (row.source_kind === 'nas') throw new Error('refusing to move external library files');
     const trash = this.storage.trashDirFor(row.id);
     const pairs = [row.original_path, path.relative(this.storage.root, this.storage.derivedDirFor(row.id))].map(
       (rel, i) => ({ live: this.storage.abs(rel), hidden: path.join(trash, rel), required: i === 0 }),

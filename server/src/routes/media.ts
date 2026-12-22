@@ -2,10 +2,17 @@ import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../context.js';
 import { ingest, UploadError } from '../media/ingest.js';
 import { toItem as rowToItem, type MediaRow } from '../media/types.js';
+import { InvalidExternalPathError, resolveMediaRootPath } from '../storage.js';
 
 export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { repo, storage } = ctx;
-  const toItem = (row: MediaRow) => rowToItem(row, (lat, lon) => ctx.places().lookup(lat, lon));
+  const toItem = (row: MediaRow) =>
+    rowToItem(
+      row,
+      row.place_city !== null || row.place_country !== null || row.source_kind === 'nas'
+        ? undefined
+        : (lat, lon) => ctx.places().lookup(lat, lon),
+    );
 
   // `merges`: copies recently removed as duplicates, so the uploader's page can offer an undo.
   app.get('/api/media', async () => ({ items: repo.list().map(toItem), merges: ctx.deduper.recent() }));
@@ -97,7 +104,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
       for (const row of rows) repo.delete(row!.id);
     })();
     for (const row of rows) {
-      await storage.removeItemFiles(row!.id, row!.original_path);
+      await storage.removeItemFiles(row!.id, row!.original_path, row!.source_kind);
       await ctx.deduper.forget(row!.id);
     }
     return { deleted: rows.length };
@@ -107,7 +114,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
     const row = repo.get(req.params.id);
     if (!row) return reply.code(404).send({ error: 'introuvable' });
     repo.delete(row.id);
-    await storage.removeItemFiles(row.id, row.original_path);
+    await storage.removeItemFiles(row.id, row.original_path, row.source_kind);
     await ctx.deduper.forget(row.id);
     return reply.code(204).send();
   });
@@ -125,6 +132,10 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get<{ Params: { id: string } }>('/media/:id/display', async (req, reply) => {
     const row = repo.get(req.params.id);
     if (!row) return reply.code(404).send({ error: 'introuvable' });
+    if (row.source_kind === 'nas') {
+      if (!row.display_path) return reply.code(404).send({ error: 'introuvable' });
+      return reply.header('cache-control', cache).sendFile(row.display_path, storage.root);
+    }
     return reply.header('cache-control', cache).sendFile(row.display_path ?? row.original_path, storage.root);
   });
 
@@ -133,6 +144,20 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
     async (req, reply) => {
       const row = repo.get(req.params.id);
       if (!row) return reply.code(404).send({ error: 'introuvable' });
+      let fileRel = row.original_path;
+      let fileRoot = storage.root;
+      if (row.source_kind === 'nas') {
+        if (!ctx.config.mediaRoot) return reply.code(404).send({ error: 'introuvable' });
+        try {
+          const resolved = await resolveMediaRootPath(ctx.config.mediaRoot, row.original_path);
+          fileRel = resolved.rel;
+          fileRoot = resolved.root;
+        } catch (err) {
+          if (err instanceof InvalidExternalPathError) return reply.code(403).send({ error: 'chemin invalide' });
+          if ((err as { code?: string }).code === 'ENOENT') return reply.code(404).send({ error: 'introuvable' });
+          throw err;
+        }
+      }
       if (req.query.download !== undefined) {
         const safe = row.original_name.replace(/["\\\r\n]/g, '_');
         reply.header(
@@ -140,7 +165,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
           `attachment; filename="${safe.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(row.original_name)}`,
         );
       }
-      return reply.header('cache-control', cache).type(row.mime).sendFile(row.original_path, storage.root);
+      return reply.header('cache-control', cache).type(row.mime).sendFile(fileRel, fileRoot);
     },
   );
 }

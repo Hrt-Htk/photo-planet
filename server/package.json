@@ -8,9 +8,12 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "check": "tsc -p tsconfig.json --noEmit && vitest run",
-    "places": "tsx scripts/make-places.ts"
+    "places": "tsx scripts/make-places.ts",
+    "extract-events": "tsx scripts/extract-events.ts",
+    "import-nas": "tsx scripts/import-nas.ts"
   },
   "dependencies": {
+    "@fastify/compress": "^9.4.2",
     "@fastify/cookie": "^11.1.5",
     "@fastify/multipart": "^10.1.6",
     "@fastify/static": "^10.1.8",

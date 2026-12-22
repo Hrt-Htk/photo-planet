@@ -3,8 +3,9 @@ import type { Place } from '../geo/places.js';
 export type Kind = 'photo' | 'video';
 export type Status = 'processing' | 'ready' | 'failed';
 export type LocationSource = 'exif' | 'manual';
+export type SourceKind = 'upload' | 'nas';
 
-/** A row of the `media` table. Paths are relative to DATA_DIR. */
+/** A row of the `media` table. Paths are relative to DATA_DIR (or MEDIA_ROOT when source_kind = 'nas'). */
 export interface MediaRow {
   id: string;
   original_name: string;
@@ -32,6 +33,15 @@ export interface MediaRow {
   taken_subsec: string | null;
   /** 1 until a new upload has been compared with the library. */
   dedupe_pending: number;
+  source_kind: SourceKind;
+  event_name: string | null;
+  event_key: string | null;
+  place_city: string | null;
+  place_country: string | null;
+  place_region: string | null;
+  is_home: number;
+  game_eligible: number;
+  camera_model: string | null;
 }
 
 /** What the API returns for an item. */
@@ -62,6 +72,15 @@ export interface MediaItem {
 export function toItem(row: MediaRow, placeAt?: (lat: number, lon: number) => Place): MediaItem {
   // `v` busts caches when derived files appear later.
   const v = row.status === 'processing' ? '' : `?v=${row.status[0]}`;
+  const hasCachedPlace = row.place_city !== null || row.place_country !== null || row.source_kind === 'nas';
+  const place =
+    row.lat !== null && row.lon !== null
+      ? hasCachedPlace
+        ? { city: row.place_city, country: row.place_country }
+        : placeAt
+          ? placeAt(row.lat, row.lon)
+          : null
+      : null;
   return {
     id: row.id,
     kind: row.kind,
@@ -71,7 +90,7 @@ export function toItem(row: MediaRow, placeAt?: (lat: number, lon: number) => Pl
     lat: row.lat,
     lon: row.lon,
     locationSource: row.location_source,
-    place: row.lat !== null && row.lon !== null && placeAt ? placeAt(row.lat, row.lon) : null,
+    place,
     takenAt: row.taken_at,
     uploadedAt: row.uploaded_at,
     width: row.width,
