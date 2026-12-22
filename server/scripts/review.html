@@ -22,6 +22,16 @@
   .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .thumbs img { height: 170px; max-width: 100%; object-fit: cover; display: block; }
   section.done { opacity: .55; }
+  section { scroll-margin-top: var(--top, 60px); }
+  .head { position: sticky; top: var(--top, 60px); z-index: 1; background: #14121f; display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+  .head h2 { flex: 1; margin: 0; overflow-wrap: anywhere; min-width: 0; }
+  section.collapsed > :not(.head, .info) { display: none; }
+  @media (max-width: 500px) { .thumbs img { height: 110px; } }
+  textarea { font: inherit; color: inherit; background: #2c2845; border: 1px solid #4b4670; border-radius: 4px; padding: 6px 10px; width: 100%; box-sizing: border-box; }
+  .pick { position: relative; }
+  .pick input { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; margin: 0; }
+  .pick span { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 12px; background: #000c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .selection { border: 1px solid #6a5acd; border-radius: 6px; padding: 8px; margin-top: 8px; }
   .search { flex: 1 1 260px; position: relative; }
   .search ul { list-style: none; margin: 2px 0 0; padding: 0; position: absolute; left: 0; right: 0; z-index: 1; background: #2c2845; }
   .search li button { width: 100%; text-align: left; border: 0; }
@@ -64,17 +74,37 @@ const viewable = (id) => el('a', { href: `/view/${encodeURIComponent(id)}`, targ
 const spread = (ids, n) => (ids.length <= n ? ids : Array.from({ length: n }, (_, i) => ids[Math.floor((i * ids.length) / n)]));
 const label = (p) => [p.name, p.country].filter(Boolean).join(', ');
 
-function eventCard(ev, progress) {
-  let picked = null;
-  const where = el('div');
+// A town search box; calls back with the chosen place.
+function placeSearch(onPick) {
   const list = el('ul');
   const input = el('input', { type: 'search', placeholder: 'Town, or "town, country"', autocomplete: 'off' });
+  let latest = 0;
+  input.addEventListener('input', async () => {
+    const mine = ++latest;
+    try {
+      const { places } = await api(`/api/places?q=${encodeURIComponent(input.value)}`);
+      if (mine !== latest) return;
+      list.replaceChildren(...places.map((p) => el('li', {}, el('button', {
+        type: 'button',
+        textContent: label(p),
+        onclick: () => { input.value = ''; list.replaceChildren(); onPick(p); },
+      }))));
+    } catch (err) { fail(err); }
+  });
+  return el('div', { className: 'search' }, input, list);
+}
+
+function eventCard(ev, progress, photoNotes) {
+  let picked = null;
+  const where = el('div', { className: 'info' });
+  const search = placeSearch((p) => { picked = p; describe(); });
+  const noteBox = el('textarea', { rows: 2, value: ev.note ?? '', placeholder: 'What you remember: who, what, roughly where' });
   const home = el('input', { type: 'checkbox', checked: ev.isHome });
   const button = (textContent, onclick) => el('button', { type: 'button', textContent, onclick });
   const suggestion = () =>
     ev.lat === null ? null : { name: ev.city ?? '', country: ev.country ?? '', lat: ev.lat, lon: ev.lon };
 
-  const save = button('Save place', () => send('place', picked));
+  const save = button('Save note', () => send(picked ? 'place' : 'note', picked));
   const useSuggestion = button('Suggestion is right', () => send('place', suggestion()));
   const describe = () => {
     const done = ev.confirmed !== undefined;
@@ -84,50 +114,97 @@ function eventCard(ev, progress) {
     else if (ev.gameEligible === false && done) where.textContent = '✓ Left out of the game';
     else if (done) where.textContent = '✓ Unknown place';
     else where.textContent = guess ? `Suggestion, not used: ${label(guess)}` : 'No suggestion';
-    save.disabled = !picked;
     useSuggestion.hidden = done || !guess;
     section.classList.toggle('done', done);
   };
   async function send(action, place) {
     try {
-      const res = await api('/api/event', { eventKey: ev.eventKey, action, place, isHome: home.checked });
+      const res = await api('/api/event', { eventKey: ev.eventKey, action, place, isHome: home.checked, note: noteBox.value });
       ev = { ...res.event, thumbs: ev.thumbs };
       picked = null;
       describe();
       $('#apply code').textContent = res.command;
       $('#apply').hidden = false;
       progress(ev);
+      flashSaved();
     } catch (err) { fail(err); }
   }
 
-  let latest = 0;
-  input.addEventListener('input', async () => {
-    const mine = ++latest;
+  const flashSaved = () => {
+    save.textContent = 'Saved ✓';
+    setTimeout(() => { save.textContent = 'Save note'; }, 1500);
+  };
+
+  // Ticked photos get their own note or place.
+  const ticked = new Set();
+  let ownPlace = null;
+  const marks = new Map();
+  const mark = (id) => {
+    const own = photoNotes[id];
+    const text = [own?.place && label({ name: own.place.city, country: own.place.country }), own?.note].filter(Boolean).join(' · ');
+    Object.assign(marks.get(id), { textContent: text, title: text, hidden: !text });
+  };
+  const pick = (id) => {
+    const box = el('input', { type: 'checkbox', checked: ticked.has(id) });
+    box.onchange = () => {
+      if (box.checked) ticked.add(id);
+      else ticked.delete(id);
+      describeSelection();
+    };
+    marks.set(id, el('span'));
+    const node = el('div', { className: 'pick' }, viewable(id), box, marks.get(id));
+    mark(id);
+    return node;
+  };
+  const ownNote = el('textarea', { rows: 2, placeholder: 'A note about these photos' });
+  const ownWhere = el('div', { className: 'muted' });
+  const saveSelection = button('', async () => {
     try {
-      const { places } = await api(`/api/places?q=${encodeURIComponent(input.value)}`);
-      if (mine !== latest) return;
-      list.replaceChildren(...places.map((p) => el('li', {}, button(label(p), () => {
-        picked = p;
-        input.value = '';
-        list.replaceChildren();
-        describe();
-      }))));
+      const res = await api('/api/photos', { ids: [...ticked], note: ownNote.value, place: ownPlace });
+      Object.assign(photoNotes, res.photos);
+      for (const id of ticked) mark(id);
+      for (const box of photos.querySelectorAll('input')) box.checked = false;
+      ticked.clear();
+      ownNote.value = '';
+      ownPlace = null;
+      describeSelection();
+      $('#apply code').textContent = res.command;
+      $('#apply').hidden = false;
     } catch (err) { fail(err); }
   });
+  const selection = el('div', { className: 'selection' }, ownNote, ownWhere,
+    el('div', { className: 'row' }, placeSearch((p) => { ownPlace = p; describeSelection(); }), saveSelection));
+  const describeSelection = () => {
+    selection.hidden = !ticked.size;
+    saveSelection.textContent = `Save for ${ticked.size} photo${ticked.size > 1 ? 's' : ''}`;
+    ownWhere.textContent = ownPlace ? `Place: ${label(ownPlace)} (not saved)` : 'Place for these photos only (optional):';
+  };
+  describeSelection();
 
-  const photos = el('div', { className: 'thumbs' }, ...spread(ev.thumbs, PREVIEW).map(viewable));
-  const more = button(`All ${ev.thumbs.length} photos`, () => {
-    photos.replaceChildren(...ev.thumbs.map(viewable));
-    more.hidden = true;
-  });
+  const photos = el('div', { className: 'thumbs' }, ...spread(ev.thumbs, PREVIEW).map(pick));
+  let all = false;
+  const showPhotos = (every) => {
+    all = every;
+    photos.replaceChildren(...(all ? ev.thumbs : spread(ev.thumbs, PREVIEW)).map(pick));
+    more.textContent = all ? 'Show fewer' : `All ${ev.thumbs.length} photos`;
+  };
+  const more = button(`All ${ev.thumbs.length} photos`, () => showPhotos(!all));
   more.hidden = ev.thumbs.length <= PREVIEW;
+  const collapse = button('Collapse', () => {
+    const closed = section.classList.toggle('collapsed');
+    collapse.textContent = closed ? 'Expand' : 'Collapse';
+    if (closed && all) showPhotos(false);
+    if (closed) section.scrollIntoView({ block: 'nearest' });
+  });
   const section = el('section', {},
-    el('h2', { textContent: ev.eventName }),
-    el('div', { className: 'muted', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
+    el('div', { className: 'head' }, el('h2', { textContent: ev.eventName }), collapse),
+    el('div', { className: 'muted info', textContent: `${ev.count} files${ev.years.length ? ` · ${ev.years.join(', ')}` : ''}` }),
     where,
     photos,
     el('div', { className: 'row' }, more),
-    el('div', { className: 'row' }, el('div', { className: 'search' }, input, list), el('label', {}, home, ' home'), save),
+    selection,
+    el('div', { className: 'row' }, noteBox),
+    el('div', { className: 'row' }, search, el('label', {}, home, ' home'), save),
     el('div', { className: 'row' }, useSuggestion, button("Don't know", () => send('unknown')), button('Leave out of game', () => send('leave-out'))),
   );
   describe();
@@ -135,7 +212,7 @@ function eventCard(ev, progress) {
 }
 
 async function showEvents() {
-  const { events } = await api('/api/events');
+  const { events, family, photos } = await api('/api/events');
   const done = new Set(events.filter((e) => e.confirmed !== undefined).map((e) => e.eventKey));
   const total = events.reduce((sum, e) => sum + e.count, 0);
   const progress = (ev) => {
@@ -144,7 +221,17 @@ async function showEvents() {
     note(`${done.size} of ${events.length} events done · ${Math.round((100 * files) / (total || 1))}% of files`);
   };
   progress();
-  $('#main').replaceChildren(...events.map((ev) => eventCard(ev, progress)));
+  const familyBox = el('textarea', { rows: 4, value: family, placeholder: 'Where you lived, where the grandparents are, usual holiday spots…' });
+  const saveFamily = el('button', { type: 'button', textContent: 'Save family note' });
+  saveFamily.onclick = async () => {
+    try {
+      await api('/api/family', { note: familyBox.value });
+      saveFamily.textContent = 'Saved ✓';
+      setTimeout(() => { saveFamily.textContent = 'Save family note'; }, 1500);
+    } catch (err) { fail(err); }
+  };
+  const familyCard = el('section', {}, el('h2', { textContent: 'About the family' }), familyBox, el('div', { className: 'row' }, saveFamily));
+  $('#main').replaceChildren(familyCard, ...events.map((ev) => eventCard(ev, progress, photos)));
 }
 
 async function showFlagged() {
@@ -182,5 +269,6 @@ for (const [tab, show] of [['#tab-events', showEvents], ['#tab-flagged', showFla
     show().catch(fail);
   };
 }
+new ResizeObserver(() => document.body.style.setProperty('--top', `${$('header').offsetHeight}px`)).observe($('header'));
 $('#tab-events').click();
 </script>

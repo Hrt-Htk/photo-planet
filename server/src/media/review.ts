@@ -10,6 +10,8 @@ import { Storage } from '../storage.js';
 import { validLatLon } from './metadata.js';
 import {
   DECISIONS_FILE,
+  NOTES_FILE,
+  readNotes,
   type EventPlacesFile,
   readDecisions,
   summarizeEvents,
@@ -62,28 +64,71 @@ export function reviewServer(opts: ReviewOptions): Server {
     const events = readEvents()
       .events.sort((a, b) => Number(a.confirmed !== undefined) - Number(b.confirmed !== undefined) || b.count - a.count)
       .map((ev) => ({ ...ev, thumbs: (eventThumbs.all(ev.eventKey) as { id: string }[]).map((r) => r.id) }));
-    return { events, command };
+    return { events, command, ...readNotes(opts.dataDir) };
+  }
+
+  function checkPlace(place: PlaceMatch) {
+    if (!validLatLon(place.lat, place.lon) || typeof place.name !== 'string' || typeof place.country !== 'string') {
+      throw new HttpError(400, 'invalid place');
+    }
+  }
+
+  function checkNote(note: unknown): string {
+    if (typeof note !== 'string' || note.length > 2000) throw new HttpError(400, 'note must be text');
+    return note.trim();
+  }
+
+  function saveFamily(body: { note?: unknown }) {
+    const notes = readNotes(opts.dataDir);
+    notes.family = checkNote(body.note);
+    writeJsonAtomic(path.join(opts.dataDir, NOTES_FILE), notes);
+    return { family: notes.family };
+  }
+
+  // A note and/or a place for some photos. An empty note leaves theirs alone.
+  function savePhotos(body: { ids?: unknown; note?: unknown; place?: PlaceMatch | null }) {
+    const { ids, place } = body;
+    if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === 'string' && thumbPath.get(id))) {
+      throw new HttpError(404, 'unknown item');
+    }
+    const note = checkNote(body.note ?? '');
+    if (place) checkPlace(place);
+    const notes = readNotes(opts.dataDir);
+    for (const id of ids as string[]) {
+      notes.photos[id] = {
+        ...notes.photos[id],
+        ...(note ? { note } : {}),
+        ...(place ? { place: { lat: place.lat, lon: place.lon, city: place.name, country: place.country } } : {}),
+      };
+    }
+    writeJsonAtomic(path.join(opts.dataDir, NOTES_FILE), notes);
+    return { photos: notes.photos, command };
   }
 
   // Read, change and write without awaiting, so two saves can't overwrite each other.
-  function saveEvent(body: { eventKey?: unknown; action?: unknown; isHome?: unknown; place?: PlaceMatch | null }) {
+  function saveEvent(body: { eventKey?: unknown; action?: unknown; isHome?: unknown; note?: unknown; place?: PlaceMatch | null }) {
     const file = readEvents();
     const ev = file.events.find((e) => e.eventKey === body.eventKey);
     if (!ev) throw new HttpError(404, 'unknown event');
     const { action, place, isHome } = body;
-    if (action !== 'place' && action !== 'unknown' && action !== 'leave-out') throw new HttpError(400, 'unknown action');
+    if (action !== 'place' && action !== 'note' && action !== 'unknown' && action !== 'leave-out') {
+      throw new HttpError(400, 'unknown action');
+    }
     if (typeof isHome !== 'boolean') throw new HttpError(400, 'isHome must be true or false');
     if (action === 'place') {
-      if (!place || !validLatLon(place.lat, place.lon) || typeof place.name !== 'string' || typeof place.country !== 'string') {
-        throw new HttpError(400, 'invalid place');
-      }
+      if (!place) throw new HttpError(400, 'invalid place');
+      checkPlace(place);
       if (ev.lat !== place.lat || ev.lon !== place.lon) ev.region = null;
       Object.assign(ev, { lat: place.lat, lon: place.lon, city: place.name, country: place.country, matchStatus: 'matched' });
     }
-    ev.confirmed = action === 'place';
-    ev.gameEligible = action !== 'leave-out';
+    if (body.note !== undefined) ev.note = checkNote(body.note) || undefined;
+    // a note alone decides nothing: the event stays to do
+    if (action !== 'note') {
+      ev.confirmed = action === 'place';
+      ev.gameEligible = action !== 'leave-out';
+      ev.needsReview = false;
+    }
     ev.isHome = isHome;
-    ev.needsReview = false;
     file.summary = summarizeEvents(file.events, file.summary.totalFiles);
     writeJsonAtomic(eventsFile, file);
     return { event: ev, command };
@@ -147,6 +192,8 @@ export function reviewServer(opts: ReviewOptions): Server {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (url.pathname === '/api/event') return json(saveEvent(body));
       if (url.pathname === '/api/decision') return json(decide(body));
+      if (url.pathname === '/api/photos') return json(savePhotos(body));
+      if (url.pathname === '/api/family') return json(saveFamily(body));
     }
     throw new HttpError(404, 'not found');
   }

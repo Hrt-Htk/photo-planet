@@ -112,6 +112,21 @@ describe('review page', () => {
     expect((await post('/api/event', { eventKey, action: 'place', isHome: false })).status).toBe(400);
   });
 
+  it('keeps notes, and a place for single photos beats the event place', async () => {
+    const eventKey = readEvents().events[0]!.eventKey;
+    await post('/api/event', { eventKey, action: 'note', isHome: false, note: ' walking holiday ' });
+    expect(readEvents().events[0]).toMatchObject({ note: 'walking holiday', confirmed: true });
+    await post('/api/family', { note: 'home is near Lyon' });
+    const [nimes] = places.search('nimes, fr', 1);
+    expect((await post('/api/photos', { ids: [ids[1]], note: 'the bridge', place: nimes })).status).toBe(200);
+    const data = (await (await fetch(`${base}/api/events`)).json()) as Record<string, unknown>;
+    expect(data).toMatchObject({ family: 'home is near Lyon', photos: { [ids[1]!]: { note: 'the bridge' } } });
+    await runImport();
+    expect(row(ids[1]!)).toMatchObject({ place_city: nimes!.name, location_source: 'manual' });
+    expect(row(ids[0]!).place_city).toBe('Lyon');
+    expect((await post('/api/photos', { ids: ['nope'], note: 'x' })).status).toBe(404);
+  });
+
   it('serves the display file', async () => {
     expect((await fetch(`${base}/view/${ids[0]}`)).headers.get('content-type')).toMatch(/^image\//);
     expect((await fetch(`${base}/view/nope`)).status).toBe(404);

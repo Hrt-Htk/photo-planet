@@ -46,6 +46,28 @@ export interface EventPlaceEntry {
   candidates?: PlaceMatch[];
   /** Set by the owner on the review page. Only `true` places are applied; otherwise lat/lon are a suggestion. */
   confirmed?: boolean;
+  /** The owner's free-text memory of the event, a hint for later place suggestions. */
+  note?: string;
+}
+
+export const NOTES_FILE = 'review-notes.json';
+
+export interface PhotoPlace {
+  lat: number;
+  lon: number;
+  city: string;
+  country: string;
+}
+
+/** The owner's general family note, and notes or places for single photos (by item id). */
+export interface ReviewNotes {
+  family: string;
+  photos: Record<string, { note?: string; place?: PhotoPlace }>;
+}
+
+export function readNotes(dataDir: string): ReviewNotes {
+  const file = path.join(dataDir, NOTES_FILE);
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as ReviewNotes) : { family: '', photos: {} };
 }
 
 export interface EventPlacesFile {
@@ -870,8 +892,10 @@ function resolveEventMetadata(params: {
   eventKey: string;
   excluded: boolean;
   places: Places;
+  /** A place the owner gave this one item; it beats the event's, not the camera's. */
+  own?: PhotoPlace;
 }) {
-  const { exifLoc, ev, fallbackEventName, eventKey, excluded, places } = params;
+  const { own, exifLoc, ev, fallbackEventName, eventKey, excluded, places } = params;
   let lat: number | null = null;
   let lon: number | null = null;
   let locationSource: LocationSource | null = null;
@@ -890,6 +914,9 @@ function resolveEventMetadata(params: {
       placeCity = looked.city;
       placeCountry = looked.country;
     }
+  } else if (own) {
+    ({ lat, lon, city: placeCity, country: placeCountry } = own);
+    locationSource = 'manual';
   } else if (ev?.confirmed && ev.lat !== null && ev.lon !== null) {
     lat = ev.lat;
     lon = ev.lon;
@@ -947,6 +974,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     : { eventMap: new Map<string, EventPlaceEntry>(), invalidCount: 0 };
 
   const decisions = readDecisions(opts.storage.root);
+  const { photos: ownPhotos } = readNotes(opts.storage.root);
   const csvRows = parseManifestCsv(await readFile(opts.manifestPath, 'utf8'));
   const candidates: ManifestRow[] = [];
   const seenCsvPaths = new Set<string>();
@@ -1030,6 +1058,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
                 }
               : null;
           const evNext = resolveEventMetadata({
+            own: ownPhotos[existing.id]?.place,
             exifLoc,
             ev,
             fallbackEventName: eventName,
@@ -1102,6 +1131,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
         noExifFallback: noDateFolder,
       });
       const evMeta = resolveEventMetadata({
+        own: ownPhotos[id]?.place,
         exifLoc: meta.lat !== null && meta.lon !== null ? { lat: meta.lat, lon: meta.lon } : null,
         ev,
         fallbackEventName: eventName,
