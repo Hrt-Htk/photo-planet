@@ -6,6 +6,11 @@
 # one literal string per line. The scan fails when the list is missing.
 set -eu
 
+[ $# -ge 1 ] || {
+    echo "usage: check-private.sh --text <file> (the pre-push hook passes the remote name)" >&2
+    exit 2
+}
+
 list=$(git rev-parse --git-common-dir)/info/private-values
 if ! grep -q '[^[:space:]]' "$list" 2>/dev/null; then
     echo "private scan: word list missing or empty: $list" >&2
@@ -19,7 +24,7 @@ grep '[^[:space:]]' "$list" | awk -v s="$tmp/short" -v l="$tmp/words" '{ print >
 touch "$tmp/short" "$tmp/words"
 
 # Private IPv4 ranges, Tailscale names and home paths.
-shapes='(?<![0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2,3}(?![0-9.])|[a-z0-9-]+\.ts\.net|/home/(?!node\b)[a-z]+/'
+shapes='(?<![0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2}(?![0-9.])|[a-z0-9-]+\.ts\.net|/home/(?!node\b)[a-z]+/'
 # Media outside these folders may show real people or carry EXIF data.
 media='\.(jpe?g|png|gif|webp|heic|tiff?|mp4|mov|avi|webm|pdf)$'
 media_ok='^(server/test/fixtures|docs/media|web/public)/'
