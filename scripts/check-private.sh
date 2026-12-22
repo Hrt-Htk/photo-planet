@@ -19,7 +19,7 @@ grep '[^[:space:]]' "$list" | awk -v s="$tmp/short" -v l="$tmp/words" '{ print >
 touch "$tmp/short" "$tmp/words"
 
 # Private IPv4 ranges, Tailscale names and home paths.
-shapes='(?<![0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2,3}(?![0-9.])|[a-z0-9-]+\.ts\.net|/home/(?!node\b)[a-z]+/'
+shapes='(?<![0-9.])(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(\.[0-9]{1,3}){2}(?![0-9.])|[a-z0-9-]+\.ts\.net|/home/(?!node\b)[a-z]+/'
 # Media outside these folders may show real people or carry EXIF data.
 media='\.(jpe?g|png|gif|webp|heic|tiff?|mp4|mov|avi|webm|pdf)$'
 media_ok='^(server/test/fixtures|docs/media|web/public)/'
