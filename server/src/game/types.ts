@@ -68,7 +68,14 @@ export interface PublicPlayer {
   score: number;
   submitted: boolean;
   ready: boolean;
+  votedSkip: boolean;
+  excluded: boolean;
   waitingNextRound: boolean;
+}
+
+export interface YearRange {
+  min: number;
+  max: number;
 }
 
 export interface GameScoreRow {
@@ -119,6 +126,7 @@ export type ServerMessage =
       settings: GameSettings;
       round: number;
       totalRounds: number;
+      yearRange: YearRange;
       players: PublicPlayer[];
       availableColors: string[];
     }
@@ -133,6 +141,11 @@ export type ServerMessage =
   | {
       type: 'player_submitted';
       playerId: string;
+    }
+  | {
+      type: 'skip_vote';
+      playerId: string;
+      voted: boolean;
     }
   | {
       type: 'round_reveal';

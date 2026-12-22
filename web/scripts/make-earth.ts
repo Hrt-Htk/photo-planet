@@ -24,6 +24,7 @@ import { feature } from 'topojson-client';
 import { fbm } from '../src/render/noise';
 import { BIOME, encodeRle } from '../src/planet/earth-format';
 import { fillPolygon, polygonsOf } from './raster';
+import { generateBorders } from './make-borders';
 
 const require = createRequire(import.meta.url);
 const neDir = process.argv[2];
@@ -204,7 +205,8 @@ for (let y = 0; y < H; y++) {
 
 const biomeBin = encodeRle(biomes, W, H);
 writeFileSync(path.join(outDir, 'earth-biomes.bin'), biomeBin);
-console.log(`biomes ${(biomeBin.length / 1024).toFixed(0)}KB`);
+const borderBin = generateBorders();
+console.log(`biomes ${(biomeBin.length / 1024).toFixed(0)}KB, borders ${(borderBin.length / 1024).toFixed(1)}KB`);
 
 // Optional preview: PREVIEW=out.png (uses sharp from the server workspace).
 if (process.env.PREVIEW) {

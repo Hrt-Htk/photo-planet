@@ -1,6 +1,6 @@
 import { attachInput } from './input';
 import { motion } from './motion';
-import { loadBiomes } from './planet/earth';
+import { loadBiomes, loadBorders } from './planet/earth';
 import { PlanetControl } from './planet/control';
 import { lonDelta, unproject, UnwrappedLon, type View } from './planet/geo';
 import { PixelCanvas } from './render/pixels';
@@ -32,6 +32,10 @@ export class Scene {
   /** Continuous longitude for star parallax (no jump at ±180°). */
   private skyLon = new UnwrappedLon();
   private dirty = true;
+  cloudsEnabled = true;
+  highContrastCoast = false;
+  forceIdle = false;
+  forceCloudDrift = false;
   /** Shift of the planet centre (art px), e.g. to make room for a panel. */
   private offset = { x: 0, y: 0 };
   private offsetTarget = { x: 0, y: 0 };
@@ -47,9 +51,10 @@ export class Scene {
       this.dirty = true;
     };
     this.px.onResize();
-    loadBiomes()
-      .then((map) => {
+    Promise.all([loadBiomes(), loadBorders()])
+      .then(([map, borders]) => {
         this.planet.setMap(map);
+        this.planet.setBorders(borders);
         this.mapReady = true;
         this.dirty = true;
       })
@@ -119,7 +124,7 @@ export class Scene {
     const reduced = motion.reduced;
 
     this.control.maxZoom = Math.max(3.4, MAX_RADIUS / this.baseRadius());
-    this.control.update(dt, reduced);
+    this.control.update(dt, reduced, this.forceIdle);
     // Redraw for any orientation/zoom change, including ones made by input
     // handlers since the last frame (drags), not just by update().
     let changed = this.control.version !== this.drawnVersion;
@@ -143,7 +148,8 @@ export class Scene {
     // While being handled (dragged, flown, gliding) go full rate, even with
     // reduced motion: that's direct manipulation, not decoration.
     const interval = this.control.handled ? 1000 / 60 - 2 : 1000 / 30 - 2;
-    if (!this.dirty && !changed && (reduced || now - this.lastDraw < 1000 / 30 - 2)) return;
+    const animateSky = !reduced || this.forceCloudDrift;
+    if (!this.dirty && !changed && (!animateSky || now - this.lastDraw < 1000 / 30 - 2)) return;
     if (!this.dirty && now - this.lastDraw < interval) return;
     this.lastDraw = now;
     this.dirty = false;
@@ -156,9 +162,10 @@ export class Scene {
     const reveal = Math.ceil(this.reveal * 8) / 8;
     if (reveal > 0) {
       this.planet.draw(buf, w, h, this.view, {
-        cloudLon: reduced ? 0 : t * CLOUD_SPEED,
+        cloudLon: this.cloudsEnabled ? (animateSky ? t * CLOUD_SPEED : 0) : null,
         reveal,
         clearings: this.clearings,
+        highContrastCoast: this.highContrastCoast,
       });
     }
     if (reveal >= 1) this.pins.draw(buf, w, h, this.view, t, !reduced);

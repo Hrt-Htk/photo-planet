@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BIOME, decodeRle } from '../src/planet/earth-format';
+import { BIOME, decodeBorders, decodeRle } from '../src/planet/earth-format';
 
 // Sanity-check the committed geography: well-known places land on the right biome.
 const map = decodeRle(new Uint8Array(readFileSync(new URL('../src/planet/earth-biomes.bin', import.meta.url))));
@@ -44,5 +44,22 @@ describe('earth map', () => {
     expect(at(23, 10)).toBe(BIOME.desert);
     expect(at(-80, 0)).toBe(BIOME.ice);
     expect(at(72, -40)).toBe(BIOME.ice); // Greenland
+  });
+});
+
+describe('earth borders', () => {
+  const borderBytes = new Uint8Array(readFileSync(new URL('../src/planet/earth-borders.bin', import.meta.url)));
+  const lines = decodeBorders(borderBytes);
+
+  it('is compact and non-empty', () => {
+    expect(borderBytes.length).toBeLessThan(40 * 1024);
+    expect(lines.length).toBeGreaterThan(100);
+  });
+
+  it('contains European land borders such as France–Spain in the Pyrenees', () => {
+    const hasPyrenees = lines.some((pts) =>
+      pts.some(([lon, lat]) => lon > -2 && lon < 3.5 && lat > 42 && lat < 43.5),
+    );
+    expect(hasPyrenees).toBe(true);
   });
 });

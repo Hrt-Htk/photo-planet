@@ -1,6 +1,6 @@
 import { BIOME } from '../planet/earth-format';
 import type { EarthMap } from '../planet/earth';
-import { DEG, fastAtan2, type View } from '../planet/geo';
+import { DEG, fastAtan2, toVec, type View } from '../planet/geo';
 import { BAYER4, fbm, rand3 } from './noise';
 import { C } from './palette';
 
@@ -18,6 +18,23 @@ RAMPS[BIOME.ice] = [C.iceNight, C.iceDark, C.ice];
 RAMPS[BIOME.lake] = [C.oceanDark, C.shallowDark, C.shallow];
 const CLOUD = [C.iceNight, C.iceDark, C.ice];
 const FLAT = new Uint32Array(RAMPS.flat());
+const HIGH_CONTRAST_RAMPS = RAMPS.map((r) => [...r]);
+HIGH_CONTRAST_RAMPS[BIOME.shallow] = [C.oceanNight, C.oceanDark, C.shallowDark];
+HIGH_CONTRAST_RAMPS[BIOME.forest] = [C.landNight, C.forest, C.grassDark];
+const FLAT_HIGH_CONTRAST = new Uint32Array(HIGH_CONTRAST_RAMPS.flat());
+
+/** Faint country borders darken land pixels by one lighting step without touching water or clouds. */
+const DARKEN_BORDER = new Map<number, number>([
+  [C.grass, C.grassDark],
+  [C.grassDark, C.landNight],
+  [C.forest, C.forestDark],
+  [C.forestDark, C.landNight],
+  [C.desert, C.desertDark],
+  [C.desertDark, C.landNight],
+  [C.rock, C.rockDark],
+  [C.rockDark, C.landNight],
+  [C.beach, C.desertDark],
+]);
 
 // Light from the upper left, a little in front: the terminator sits lower right.
 const L = (() => {
@@ -108,11 +125,14 @@ export interface PlanetDrawOptions {
   reveal?: number;
   /** Clear the clouds around these spots (photos), or null to leave them. */
   clearings?: Uint8Array | null;
+  /** High-contrast coastlines + earlier cloud fadeout for the game map. */
+  highContrastCoast?: boolean;
 }
 
 /** Software-rendered pixel planet: ray-cast every pixel of the disc. */
 export class PlanetRenderer {
   private clouds: Uint8Array | null = null;
+  private borders: Float32Array[] | null = null;
 
   constructor(private map: EarthMap | null = null) {}
 
@@ -126,6 +146,20 @@ export class PlanetRenderer {
     const data = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = map.data[(y * 2) * map.width + x * 2]!;
     this.half = { width: w, height: h, data };
+  }
+
+  setBorders(lines: [number, number][][]): void {
+    this.borders = lines.map((pts) => {
+      const vecs = new Float32Array(pts.length * 3);
+      for (let i = 0; i < pts.length; i++) {
+        const [lon, lat] = pts[i]!;
+        const [vx, vy, vz] = toVec(lat, lon);
+        vecs[i * 3] = vx;
+        vecs[i * 3 + 1] = vy;
+        vecs[i * 3 + 2] = vz;
+      }
+      return vecs;
+    });
   }
 
   /**
@@ -185,15 +219,18 @@ export class PlanetRenderer {
    * @param cloudLon cloud drift in degrees (null hides clouds)
    */
   draw(buf: Uint32Array, w: number, h: number, view: View, opts: PlanetDrawOptions): void {
-    const { cloudLon, reveal = 1, clearings = null } = opts;
+    const { cloudLon, reveal = 1, clearings = null, highContrastCoast = false } = opts;
     const { cx, cy, r } = view;
     // Pick the map level: full detail only once it's needed (> ~4 texels per pixel is just speckle).
     const full = this.map;
     const texelsPerPx = full ? full.width / (2 * Math.PI * r) : 1;
     const map = texelsPerPx > 4 && this.half ? this.half : full;
-    // Past the map's own detail, nudge samples with smooth noise (in texels).
-    const warp = texelsPerPx < 1 ? Math.min(0.7, 1 - texelsPerPx) : 0;
-    const cloudAmount = Math.min(1, Math.max(0, (CLOUDS_GONE_R - r) / (CLOUDS_GONE_R - CLOUDS_FULL_R)));
+    // Past the map's own detail, nudge samples with smooth noise (in texels), except in high-contrast game mode.
+    const warp = !highContrastCoast && texelsPerPx < 1 ? Math.min(0.7, 1 - texelsPerPx) : 0;
+    const palette = highContrastCoast ? FLAT_HIGH_CONTRAST : FLAT;
+    const cloudsFullR = highContrastCoast ? 180 : CLOUDS_FULL_R;
+    const cloudsGoneR = highContrastCoast ? 460 : CLOUDS_GONE_R;
+    const cloudAmount = Math.min(1, Math.max(0, (cloudsGoneR - r) / (cloudsGoneR - cloudsFullR)));
     const sp = Math.sin(view.lat * DEG);
     const cp = Math.cos(view.lat * DEG);
     const sl = Math.sin(view.lon * DEG);
@@ -335,8 +372,90 @@ export class PlanetRenderer {
           if (ty >= mh) ty = mh - 1;
           else if (ty < 0) ty = 0;
           biome = data[ty * mw + tx]!;
+          if (highContrastCoast && biome >= BIOME.grass && biome !== BIOME.lake && level >= 1) {
+            const left = tx === 0 ? mw - 1 : tx - 1;
+            const right = tx === mw - 1 ? 0 : tx + 1;
+            const up = ty > 0 ? ty - 1 : 0;
+            const down = ty < mh - 1 ? ty + 1 : mh - 1;
+            if (
+              data[ty * mw + left]! <= BIOME.shallow ||
+              data[ty * mw + right]! <= BIOME.shallow ||
+              data[up * mw + tx]! <= BIOME.shallow ||
+              data[down * mw + tx]! <= BIOME.shallow
+            ) {
+              biome = BIOME.beach;
+            }
+          }
         }
-        buf[row + x] = FLAT[biome * 3 + level]!;
+        buf[row + x] = palette[biome * 3 + level]!;
+      }
+    }
+
+    if (reveal >= 1 && this.borders) {
+      this.drawBorders(buf, w, h, view, sp, cp, sl, cl);
+    }
+  }
+
+  private drawBorders(
+    buf: Uint32Array,
+    w: number,
+    h: number,
+    view: View,
+    sp: number,
+    cp: number,
+    sl: number,
+    cl: number,
+  ): void {
+    const { cx, cy, r } = view;
+    const dotted = r < 140;
+    for (const vecs of this.borders!) {
+      let prevX = 0;
+      let prevY = 0;
+      let prevVis = false;
+      for (let i = 0; i < vecs.length; i += 3) {
+        const vx = vecs[i]!;
+        const vy = vecs[i + 1]!;
+        const vz = vecs[i + 2]!;
+        const rx = vx * cl - vz * sl;
+        const rz1 = vx * sl + vz * cl;
+        const ry = vy * cp - rz1 * sp;
+        const rz = vy * sp + rz1 * cp;
+        const vis = rz > 0.08;
+        const sx = Math.floor(cx + rx * r);
+        const sy = Math.floor(cy - ry * r);
+        if (vis && prevVis) {
+          if (!(Math.max(sx, prevX) < 0 || Math.min(sx, prevX) >= w || Math.max(sy, prevY) < 0 || Math.min(sy, prevY) >= h)) {
+            let x0 = prevX;
+            let y0 = prevY;
+            const x1 = sx;
+            const y1 = sy;
+            const dx = Math.abs(x1 - x0);
+            const dy = -Math.abs(y1 - y0);
+            const stepX = x0 < x1 ? 1 : -1;
+            const stepY = y0 < y1 ? 1 : -1;
+            let err = dx + dy;
+            while (true) {
+              if (x0 >= 0 && x0 < w && y0 >= 0 && y0 < h && (!dotted || ((x0 ^ y0) & 1) === 0)) {
+                const idx = y0 * w + x0;
+                const darker = DARKEN_BORDER.get(buf[idx]!);
+                if (darker !== undefined) buf[idx] = darker;
+              }
+              if (x0 === x1 && y0 === y1) break;
+              const e2 = 2 * err;
+              if (e2 >= dy) {
+                err += dy;
+                x0 += stepX;
+              }
+              if (e2 <= dx) {
+                err += dx;
+                y0 += stepY;
+              }
+            }
+          }
+        }
+        prevX = sx;
+        prevY = sy;
+        prevVis = vis;
       }
     }
   }

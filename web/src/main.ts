@@ -2,6 +2,8 @@ import '@fontsource/silkscreen/400.css';
 import './style.css';
 import { api, auth, type MediaItem, type Merge } from './api';
 import { describeItems } from './format';
+import { GameClient } from './game/client';
+import { GameUI, type AppScreen } from './game/ui';
 import { motion } from './motion';
 import { unproject, type Cluster } from './planet/geo';
 import { applyPaletteToCss } from './render/palette';
@@ -9,8 +11,8 @@ import type { PinHit, PlacedItem } from './render/pins';
 import { Scene } from './scene';
 import { store } from './store';
 import { h } from './ui/dom';
-import { icon } from './ui/icons';
 import { Gallery } from './ui/gallery';
+import { GlobeOverlay } from './ui/globe-overlay';
 import { Login } from './ui/login';
 import { Placing } from './ui/placing';
 import { Toast } from './ui/toast';
@@ -20,12 +22,12 @@ import { Viewer } from './ui/viewer';
 
 applyPaletteToCss();
 const scene = new Scene(document.querySelector<HTMLCanvasElement>('#sky')!);
+const overlay = new GlobeOverlay(document.body);
 const ui = h('div.ui');
 document.body.append(ui);
 
-const title = h('h1.title', {}, '');
 const hoverLabel = h('div.pin-label', { hidden: true });
-ui.append(title, hoverLabel);
+ui.append(hoverLabel);
 
 const unplacedButton = h('button.text-button.unplaced', { hidden: true, onclick: () => openTray() });
 
@@ -40,18 +42,12 @@ let clearClouds = (() => {
     return true;
   }
 })();
-const cloudButton = h('button.icon-button.cloud-toggle', { onclick: () => toggleClouds() }, icon('cloud'));
-function renderCloudButton() {
-  cloudButton.setAttribute('aria-pressed', String(clearClouds));
-  const label = clearClouds
-    ? 'Nuages écartés autour de tes photos (touche pour les garder partout)'
-    : 'Nuages partout (touche pour les écarter autour de tes photos)';
-  cloudButton.setAttribute('aria-label', label);
-  cloudButton.title = label;
-}
+
 function applyClearings() {
-  scene.setClearings(clearClouds ? store.placed : null);
+  const showClearings = clearClouds && (gameUi.screen === 'explorer' || gameUi.screen === 'welcome');
+  scene.setClearings(showClearings ? store.placed : null);
 }
+
 function toggleClouds() {
   clearClouds = !clearClouds;
   try {
@@ -59,39 +55,24 @@ function toggleClouds() {
   } catch {
     // private mode: just don't remember
   }
-  renderCloudButton();
+  gameUi.syncHeader();
   applyClearings();
   toast.show(clearClouds ? 'Nuages écartés autour de tes photos' : 'Nuages partout', undefined, 2500);
 }
-renderCloudButton();
 
 // ---------------------------------------------------------------- reduce motion
 
-const motionButton = h('button.icon-button.motion-toggle', { onclick: () => motion.set(!motion.reduced) }, icon('twinkle'));
-function renderMotionButton() {
-  motionButton.setAttribute('aria-pressed', String(motion.reduced));
-  const label = motion.reduced
-    ? 'Réduction des animations activée : planète et ciel immobiles (touche pour animer les étoiles et la planète)'
-    : 'Animations activées (touche pour garder la planète et le ciel immobiles)';
-  motionButton.setAttribute('aria-label', label);
-  motionButton.title = label;
-}
 motion.onChange((reduced) => {
-  renderMotionButton();
   scene.invalidate();
   toast.show(
-    reduced ? 'Animations réduites : planète et ciel immobiles' : 'Animations activées : étoiles scintillantes, nuages et planète',
+    reduced
+      ? 'Animations réduites : planète et ciel immobiles'
+      : 'Animations activées : étoiles scintillantes, nuages et planète',
     undefined,
     2500,
   );
 });
-renderMotionButton();
-const feedButton = h(
-  'button.icon-button.feed-toggle',
-  { 'aria-label': 'Envois récents', title: 'Envois récents', onclick: () => openFeed() },
-  icon('feed'),
-);
-ui.append(h('div.corner-buttons', {}, feedButton, motionButton, cloudButton));
+
 const coarse = matchMedia('(pointer: coarse)').matches;
 const emptyHint = h(
   'p.empty-hint',
@@ -100,7 +81,14 @@ const emptyHint = h(
     ? 'Une petite planète tranquille. Touche + pour ajouter ta première photo'
     : 'Une petite planète tranquille. Dépose une photo ici, ou clique sur +',
 );
-ui.append(unplacedButton, emptyHint);
+const explorerHint = h(
+  'p.explorer-hint',
+  { hidden: true },
+  coarse
+    ? 'Planète libre · touchez une épingle'
+    : 'Planète libre · glissez pour tourner, molette/pincement pour zoomer, touchez une épingle',
+);
+ui.append(unplacedButton, emptyHint, explorerHint);
 
 const gallery = new Gallery(ui);
 const viewer = new Viewer(document.body);
@@ -109,16 +97,78 @@ const placing = new Placing(ui);
 const toast = new Toast(ui);
 const login = new Login(document.body);
 
+let appTitle = document.title;
+let exploring = false;
+
+const gameClient = new GameClient();
+const gameUi = new GameUI(ui, gameClient, scene, toast, {
+  getTitle: () => appTitle,
+  getClearClouds: () => clearClouds,
+  isGalleryOpen: () => gallery.isOpen,
+  isFeedOpen: () => gallery.isFeed,
+  onToggleClearClouds: toggleClouds,
+  onToggleFeed: () => void openFeed(),
+  onEnterExplorer: () => enterExplore(),
+  onScreenChange: (screen) => applyScreenMode(screen),
+});
+
+function syncExplorerHints() {
+  const inExplorer = gameUi.screen === 'explorer';
+  emptyHint.hidden = !(inExplorer && store.loaded && store.items.length === 0 && !gallery.isOpen);
+  explorerHint.hidden = !(inExplorer && store.loaded && store.items.length > 0 && !gallery.isOpen);
+  unplacedButton.hidden = !(inExplorer && store.unplaced.length > 0);
+}
+
+function applyScreenMode(screen: AppScreen) {
+  document.body.classList.toggle('explorer-mode', screen === 'explorer');
+  document.body.classList.toggle('dim-globe', screen === 'welcome' || screen === 'leaderboard');
+  if (screen !== 'explorer' && gallery.isOpen) gallery.close();
+  if (screen !== 'explorer' && placing.active) placing.cancel();
+
+  scene.cloudsEnabled = screen !== 'reveal';
+  scene.forceCloudDrift = screen === 'guess';
+  scene.highContrastCoast = screen === 'guess' || screen === 'reveal';
+  const idleScreen = screen === 'welcome' || screen === 'lobby' || screen === 'leaderboard';
+  scene.forceIdle = !gallery.isOpen && idleScreen;
+  scene.control.idleEnabled = !gallery.isOpen && !placing.active && (idleScreen || screen === 'explorer');
+  scene.pins.setItems(screen === 'explorer' ? store.placed : []);
+  if (screen !== 'explorer') {
+    scene.pins.selected = null;
+    scene.pins.hovered = null;
+    hoverLabel.hidden = true;
+  }
+  applyClearings();
+  syncExplorerHints();
+  layoutScene();
+  scene.invalidate();
+}
+
+function layoutScene() {
+  if (gameUi.screen === 'explorer') {
+    if (!gallery.isOpen) {
+      if (!placing.active) scene.setOffset(0, 0);
+      return;
+    }
+    const rect = gallery.el.getBoundingClientRect();
+    const wide = rect.height >= innerHeight - 1;
+    const cssPx = scene.px.cssPx || 4;
+    scene.setOffset(wide ? -rect.width / 2 / cssPx : 0, wide ? 0 : -rect.height / 2 / cssPx);
+    return;
+  }
+  const off = gameUi.computeGlobeOffset();
+  scene.setOffset(off.x, off.y);
+}
+addEventListener('resize', layoutScene);
+
 // ---------------------------------------------------------------- data → scene
 
 store.subscribe((items) => {
   // re-cluster pins and re-clear clouds only if something actually moved
-  if (scene.pins.setItems(store.placed)) applyClearings();
+  if (gameUi.screen === 'explorer' && scene.pins.setItems(store.placed)) applyClearings();
   const unplaced = store.unplaced.length;
-  unplacedButton.hidden = unplaced === 0;
   unplacedButton.textContent = `${unplaced} sans lieu`;
   if (placing.active && placing.items.some((i) => !store.get(i.id))) placing.cancel();
-  emptyHint.hidden = items.length > 0;
+  syncExplorerHints();
   gallery.update(items);
   viewer.update(items);
   scene.invalidate();
@@ -136,26 +186,24 @@ function openCluster(cluster: Cluster<PlacedItem>) {
   gallery.open(cluster.items);
   hoverLabel.hidden = true;
   document.body.classList.add('gallery-open');
-  requestAnimationFrame(() => layoutForPanel());
+  gameUi.syncHeader();
+  syncExplorerHints();
+  requestAnimationFrame(() => layoutScene());
 }
 
-/** Shift the planet so it sits in the space the panel leaves free. */
-function layoutForPanel() {
-  if (!gallery.isOpen) return scene.setOffset(0, 0);
-  const rect = gallery.el.getBoundingClientRect();
-  const wide = rect.height >= innerHeight - 1;
-  const cssPx = scene.px.cssPx;
-  scene.setOffset(wide ? -rect.width / 2 / cssPx : 0, wide ? 0 : -rect.height / 2 / cssPx);
-}
-addEventListener('resize', layoutForPanel);
-
-function openFeed() {
+async function openFeed() {
+  if (gameUi.screen === 'welcome') {
+    gameUi.showExplorer();
+    await enterExplore();
+  }
   if (gallery.isFeed) return gallery.close();
   placing.cancel();
   scene.pins.selected = null;
   gallery.openFeed(store.items);
   document.body.classList.add('gallery-open');
-  requestAnimationFrame(() => layoutForPanel());
+  gameUi.syncHeader();
+  syncExplorerHints();
+  requestAnimationFrame(() => layoutScene());
 }
 
 function openTray() {
@@ -163,7 +211,9 @@ function openTray() {
   scene.pins.selected = null;
   gallery.openTray(store.items);
   document.body.classList.add('gallery-open');
-  requestAnimationFrame(() => layoutForPanel());
+  gameUi.syncHeader();
+  syncExplorerHints();
+  requestAnimationFrame(() => layoutScene());
 }
 
 gallery.onClose = () => {
@@ -171,12 +221,20 @@ gallery.onClose = () => {
   scene.control.idleEnabled = true;
   scene.setOffset(0, 0);
   document.body.classList.remove('gallery-open');
+  gameUi.syncHeader();
+  syncExplorerHints();
 };
 gallery.onOpenItem = (items, index) => viewer.open(items, index);
 gallery.onPlace = (items) => startPlacing(items);
 gallery.onDelete = (items) => void removeMany(items);
 
 scene.onTap = (x, y) => {
+  if (gameUi.screen === 'guess') {
+    const spot = unproject(scene.view, x, y);
+    if (spot) gameUi.placeGuessPin(spot.lat, spot.lon);
+    return;
+  }
+  if (gameUi.screen !== 'explorer') return;
   if (placing.active) return void placeAt(x, y);
   const hit = scene.pins.hitTest(x, y, slop());
   if (hit) openCluster(hit.cluster);
@@ -190,7 +248,6 @@ function startPlacing(items: MediaItem[]) {
   viewer.close();
   gallery.close();
   placing.start(items);
-  // a single item being moved: start from where it is now
   const first = items[0]!;
   if (items.length === 1 && first.lat !== null && first.lon !== null) scene.control.flyTo(first.lat, first.lon);
 }
@@ -203,12 +260,10 @@ placing.onChange = (items) => {
   scene.invalidate();
 };
 
-// Keep the planet's centre (where a previewed town turns to) clear of the panel.
 placing.onResize = (bottom) => {
   scene.setOffset(0, bottom / 2 / scene.px.cssPx);
 };
 
-// Moving through suggestions previews them: the planet turns there and a pin blinks.
 placing.onPreview = (match) => {
   scene.pins.ghost = match ? { lat: match.lat, lon: match.lon } : null;
   if (match) scene.control.flyTo(match.lat, match.lon, Math.max(scene.control.zoom, 1.6), 0.6);
@@ -241,7 +296,6 @@ async function placeItems(lat: number, lon: number) {
   }
 }
 
-/** Put items back where they were (undo). Groups by old location: usually all unplaced. */
 async function restore(before: { id: string; lat: number | null; lon: number | null }[]) {
   const groups = new Map<string, typeof before>();
   for (const b of before) {
@@ -291,6 +345,17 @@ async function remove(item: MediaItem) {
 }
 
 scene.onHover = (x, y) => {
+  if (gameUi.screen === 'guess') {
+    hoverLabel.hidden = true;
+    const isGeo = gameClient.snap.roundStart?.mode === 'geo_time';
+    scene.px.canvas.style.cursor = isGeo ? 'crosshair' : 'grab';
+    return;
+  }
+  if (gameUi.screen !== 'explorer') {
+    hoverLabel.hidden = true;
+    scene.px.canvas.style.cursor = 'grab';
+    return;
+  }
   if (placing.active) {
     scene.pins.ghost = x < 0 ? null : unproject(scene.view, x, y);
     scene.control.poke();
@@ -321,7 +386,6 @@ function showHoverLabel(hit: PinHit | null) {
 function positionHoverLabel() {
   const hit = scene.pins.hovered;
   if (!hit || hoverLabel.hidden) return;
-  // follow the pin as the planet turns, using this frame's position
   const live = scene.pins.hits.find((p) => p.cluster === hit.cluster);
   if (!live) {
     hoverLabel.hidden = true;
@@ -330,14 +394,14 @@ function positionHoverLabel() {
   const p = scene.px.toClient(live.x + 0.5, live.y - live.h - 1);
   hoverLabel.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px) translate(-50%, -100%)`;
 }
-scene.onFrame = positionHoverLabel;
+
+scene.onFrame = (view) => {
+  positionHoverLabel();
+  overlay.render(view, scene.px.cssPx || 4, gameUi.getOverlayState());
+};
 
 // ---------------------------------------------------------------- uploads
 
-// Duplicates the server found among this page's uploads (a WhatsApp copy
-// replaced by its original, or the other way round): say so, with an undo.
-// Merges arrive one by one as items finish processing, so they gather into
-// one toast while it's showing.
 let mergeGroup: { merges: Merge[]; until: number } = { merges: [], until: 0 };
 const MERGE_TOAST_MS = 8000;
 store.onMerges = (mine) => {
@@ -368,14 +432,14 @@ async function undoMerges(merges: Merge[]) {
 // ---------------------------------------------------------------- keys
 
 addEventListener('keydown', (e) => {
+  if (gameUi.handleKey(e)) return e.preventDefault();
   if (viewer.handleKey(e)) return e.preventDefault();
   if (e.key === 'Escape') {
     if (placing.active) placing.cancel();
     else if (gallery.isOpen) gallery.close();
     return;
   }
-  // spin and zoom the planet from the keyboard when nothing else wants the keys
-  if (login.isOpen || (e.target instanceof HTMLElement && e.target.closest('input, .gallery'))) return;
+  if (login.isOpen || (e.target instanceof HTMLElement && e.target.closest('input, .gallery, .side-panel, .lobby-sheet, .phone-dock'))) return;
   const turn: Record<string, [number, number]> = {
     ArrowLeft: [0, -60],
     ArrowRight: [0, 60],
@@ -389,21 +453,20 @@ addEventListener('keydown', (e) => {
   else if (e.key === '-' || e.key === '_') scene.control.zoomBy(0.8);
 });
 
-
 // ---------------------------------------------------------------- start
-
-let appTitle = document.title;
-let exploring = false;
 
 async function enterExplore() {
   exploring = true;
   if (!store.loaded) await store.refresh();
-  // open on the most recent memory
+  scene.pins.setItems(store.placed);
+  applyClearings();
+  syncExplorerHints();
   let latest: (typeof store.placed)[number] | undefined;
   for (const item of store.placed) {
     if (!latest || (item.takenAt ?? item.uploadedAt) > (latest.takenAt ?? latest.uploadedAt)) latest = item;
   }
   if (latest && scene.control.untouched) scene.control.flyTo(latest.lat, latest.lon, scene.control.zoom, 1.6);
+  scene.invalidate();
 }
 
 async function requireLogin() {
@@ -411,13 +474,14 @@ async function requireLogin() {
   viewer.close();
   gallery.close();
   placing.cancel();
-  // lift the planet to make room for the form underneath
   scene.setOffset(0, -scene.px.height * 0.1);
   await login.show(appTitle);
   scene.setOffset(0, 0);
   if (exploring) await store.refresh();
+  void gameUi.refreshLobbySummary();
 }
 auth.onUnauthorized = () => void requireLogin();
+gameClient.onUnauthorized = () => void requireLogin();
 
 function showJoinError(err: unknown) {
   console.error(err);
@@ -428,7 +492,6 @@ async function start() {
   const cfg = await api.config();
   appTitle = cfg.title;
   document.title = cfg.title;
-  title.textContent = cfg.title;
   gallery.readOnly = cfg.readOnly;
   emptyHint.textContent = cfg.readOnly
     ? 'Une petite planète tranquille.'
@@ -448,15 +511,14 @@ async function start() {
   if (!cfg.readOnly && !uploader) {
     uploader = new Uploader(ui);
     uploader.onBatchDone = (added) => {
-      // show where the newest photo landed
       const placed = added.filter((i) => i.lat !== null && i.lon !== null);
       const last = placed[placed.length - 1];
       if (last && !gallery.isOpen) scene.control.flyTo(last.lat!, last.lon!);
     };
   }
-  // Defer the media list until after first paint / when exploring.
-  requestAnimationFrame(() => void enterExplore().catch(showJoinError));
+  // Land on the welcome screen first; media list is fetched only when entering Explorer.
+  gameUi.showWelcome();
 }
 start().catch(showJoinError);
 
-Object.assign(window, { scene, viewer });
+Object.assign(window, { scene, viewer, gameUi });

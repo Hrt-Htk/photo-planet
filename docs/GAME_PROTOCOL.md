@@ -57,12 +57,14 @@ Connect over `/api/game/ws` (Vite proxies `/api` with `ws: true`). On `1006`/aut
 
 | `type` | Fields | Who / When | Notes |
 | --- | --- | --- | --- |
+| `watch` | — | Pre-join client | Subscribes to live `room_state` updates for the shared `multi` room (e.g. to see players and taken colors in the lobby before joining). |
 | `join` | `room?: 'multi' \| 'solo'`, `roomId?: string`, `name?: string`, `color?: string`, `playerToken?: string` | Any client | Pass `playerToken` (stored in `localStorage`, 4h TTL client-side; 5 min server disconnect retention) to reconnect. Otherwise `name` (1..24 chars) + `color` (unique in `multi`). `room: 'solo'` creates an isolated private room. |
 | `update_settings` | `mode?: 'geo_time' \| 'time_only'`, `rounds?: number`, `includeVideos?: boolean` | Host, `lobby` | `rounds` in `1..20` (UI presets: `5`, `8`, `10`). |
 | `start_game` | `mode?`, `rounds?`, `includeVideos?` | Host, `lobby` | Optional settings override; draws weighted event deck and starts round 1. |
 | `submit_guess` | `lat?: number \| null`, `lon?: number \| null`, `year: number` | Active player, `guessing` | Client must confirm before sending. Final: a second `submit_guess` in the same round is rejected (`ALREADY_SUBMITTED`). `lat`/`lon` required in `geo_time`, ignored in `time_only`. |
-| `ready` | — | Connected player, `reveal` | Marks player ready for the next round (or `game_over`). Advances immediately once all connected active players are ready. |
-| `skip` | — | Host, `guessing` | Replaces a bad photo with a fresh draw at the same round number, clears partial guesses for that round, invalidates the old `roundToken`, and broadcasts a new `round_start`. |
+| `ready` | — | Connected player, `reveal` | Marks player ready for the next round (or `game_over`). Advances immediately once all connected non-excluded active players are ready. |
+| `vote_skip` | `vote?: boolean` | Active player, `guessing` | Votes (default `true`; pass `false` to retract) for a replacement photo or video at the same round number. When all connected active players have voted, clears partial guesses/votes, invalidates the old `roundToken`, and broadcasts a new `round_start` (solo: one tap). |
+| `continue_without` | `playerId: string` | Host, `guessing` | Available only when every other connected active player has confirmed. Marks the waiting player excluded for this round (scores `0` and does not block reveal or advancing) and rejoins them on the next `round_start`. |
 | `play_again` | — | Host, `finished` | Returns room to `lobby`, keeping connected players and session `usedMediaIds`. |
 | `reset_lobby` | — | Host, any phase | Resets room to `lobby` and drops disconnected slots. |
 | `leave` | — | Joined player | Voluntarily leaves room, frees color, transfers host if needed, and triggers auto-reveal/advance checks. |
@@ -72,9 +74,10 @@ Connect over `/api/game/ws` (Vite proxies `/api` with `ws: true`). On `1006`/aut
 | `type` | Payload | Notes |
 | --- | --- | --- |
 | `joined` | `{ roomId, roomType, playerId, playerToken, reconnected, waitingNextRound }` | Sent only to joining socket. Persist `playerToken` (and `roomId` for `solo`) for reconnects. |
-| `room_state` | `{ roomId, roomType, phase, hostId, settings, round, totalRounds, players, availableColors }` | `phase`: `'lobby' \| 'guessing' \| 'reveal' \| 'finished'`. Each player: `{ id, name, color, isHost, connected, score, submitted, ready, waitingNextRound }`. |
+| `room_state` | `{ roomId, roomType, phase, hostId, settings, round, totalRounds, yearRange, players, availableColors }` | `phase`: `'lobby' \| 'guessing' \| 'reveal' \| 'finished'`. `yearRange`: `{ min, max }` across eligible media. Each player: `{ id, name, color, isHost, connected, score, submitted, ready, votedSkip, excluded, waitingNextRound }`. |
 | `round_start` | `{ round, totalRounds, mode, kind, mediaUrl }` | `kind`: `'photo' \| 'video'`. `mediaUrl`: `/api/game/media/<roundToken>`. Contains zero answer/file metadata. |
 | `player_submitted` | `{ playerId }` | Sent when a player locks in a guess (no guess values revealed). |
+| `skip_vote` | `{ playerId, voted }` | Sent when a player votes or retracts a vote for another photo (`vote_skip`). |
 | `round_reveal` | `{ round, totalRounds, mode, mediaUrl, answer, results }` | Sent when all connected active players have submitted. `answer`: `{ lat, lon, year, takenAt, placeName, eventName, cameraModel }`. `results`: `[{ playerId, name, color, guess, distanceKm, yearDiff, placeScore, yearScore, roundScore, totalScore }]`. |
 | `player_ready` | `{ playerId }` | Sent when a player presses `ready` during `reveal`. |
 | `game_over` | `{ mode, rounds, standings }` | Sent after the final round's reveal when all connected players are ready. `standings`: `[{ rank, playerId, name, color, totalScore, avgDistanceKm, avgYearDiff }]`. |
@@ -82,7 +85,7 @@ Connect over `/api/game/ws` (Vite proxies `/api` with `ws: true`). On `1006`/aut
 
 ## Rules & Scoring
 
-- **No timers / no force-reveal / no spectator mode / no awards or recap:** There is no force-reveal for anyone (host included); `round_reveal` happens only when every connected active player has submitted. Next round (`round_start` / `game_over`) starts once every connected active player has pressed `ready`. Disconnected players never block reveal or advancing; host disconnect auto-transfers host to the next connected player. (`skip` remains a separate host message for skipping a bad photo.)
+- **No timers / no force-reveal / no spectator mode / no awards or recap:** There is no force-reveal for anyone (host included); `round_reveal` happens only when every connected active player has submitted (or the host uses `continue_without` once all other connected active players have submitted). Next round (`round_start` / `game_over`) starts once every connected active non-excluded player has pressed `ready`. Disconnected players never block reveal or advancing; host disconnect auto-transfers host to the next connected player. (`vote_skip` replaces the old host-only `skip`: every connected active player must vote to replace the current round's photo/video.)
 - **Late joiners:** Joining during `guessing` or `reveal` sets `waitingNextRound: true`; the player receives the current state to watch, cannot submit in the current round, does not block reveal, and becomes active on the next `round_start`.
 - **Scoring:**
   - Place (`geo_time` only): `5000` if `distanceKm <= 1`, else `Math.round(5000 * Math.exp(-10 * distanceKm / 2000))`.

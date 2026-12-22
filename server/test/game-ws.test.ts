@@ -353,30 +353,47 @@ describe('game WebSocket and API integration', () => {
     expect(rev2.results.map((r) => r.name).sort()).toEqual(['Alice', 'Bob', 'Charlie']);
   });
 
-  it('allows host skip (invalidating old token and clearing partial guesses) and rejects non-host skip', async () => {
+  it('supports unanimous vote_skip (and solo 1-tap), retracting votes, and clearing partial guesses', async () => {
     const { app: application, baseUrl, wsUrl } = await startServer();
-    await seedSyntheticNasItems(application, 3);
+    await seedSyntheticNasItems(application, 4);
+
+    // Watcher sees live multi lobby updates before joining.
+    const watcher = await connectWs(wsUrl);
+    watcher.send({ type: 'watch' });
+    expect((await watcher.next('room_state')).players).toHaveLength(0);
 
     const p1 = await connectWs(wsUrl);
     p1.send({ type: 'join', room: 'multi', name: 'Host', color: PLAYER_COLORS[0] });
     await p1.next('joined');
+    expect((await watcher.next('room_state')).players).toHaveLength(1);
 
     const p2 = await connectWs(wsUrl);
     p2.send({ type: 'join', room: 'multi', name: 'Guest', color: PLAYER_COLORS[1] });
     await p2.next('joined');
+    await watcher.close();
 
     p1.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
     const r1 = await p1.next('round_start');
     await p2.next('round_start');
 
-    // Non-host skip rejected.
-    p2.send({ type: 'skip' });
-    expect((await p2.next('error')).code).toBe('NOT_HOST');
-
-    // p2 submits before skip; skip must clear that partial guess.
-    p2.send({ type: 'submit_guess', year: 2012 });
-
+    // Old host-only skip is rejected as unknown.
     p1.send({ type: 'skip' });
+    expect((await p1.next('error')).code).toBe('UNKNOWN_TYPE');
+
+    // p2 submits before voting; single vote does NOT replace yet.
+    p2.send({ type: 'submit_guess', year: 2012 });
+    p1.send({ type: 'vote_skip' });
+    const v1 = await p1.next('skip_vote');
+    expect(v1).toEqual({ type: 'skip_vote', playerId: expect.any(String), voted: true });
+
+    // p1 retracts vote, then votes again, then p2 votes -> unanimous!
+    p1.send({ type: 'vote_skip', vote: false });
+    expect((await p1.next('skip_vote')).voted).toBe(false);
+
+    p1.send({ type: 'vote_skip' });
+    await p1.next('skip_vote');
+    p2.send({ type: 'vote_skip' });
+
     const r1New = await p1.next('round_start');
     const r1NewP2 = await p2.next('round_start');
     expect(r1New.round).toBe(1);
@@ -387,10 +404,82 @@ describe('game WebSocket and API integration', () => {
     expect((await fetch(`${baseUrl}${r1.mediaUrl}`)).status).toBe(404);
     expect((await fetch(`${baseUrl}${r1New.mediaUrl}`)).status).toBe(200);
 
-    // p2 can submit again for the replacement photo.
+    // p2's partial guess was cleared, so p2 can submit again for the replacement photo.
     p2.send({ type: 'submit_guess', year: 2015 });
     p1.send({ type: 'submit_guess', year: 2015 });
     expect((await p1.next('round_reveal')).round).toBe(1);
+
+    // Solo: 1 tap on vote_skip replaces immediately.
+    const solo = await connectWs(wsUrl);
+    solo.send({ type: 'join', room: 'solo', name: 'SoloVote', color: PLAYER_COLORS[0] });
+    await solo.next('joined');
+    solo.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
+    const sr1 = await solo.next('round_start');
+    solo.send({ type: 'vote_skip' });
+    const sr1New = await solo.next('round_start');
+    expect(sr1New.round).toBe(1);
+    expect(sr1New.mediaUrl).not.toBe(sr1.mediaUrl);
+  });
+
+  it('allows host continue_without when all other connected players confirmed, scoring 0 and rejoining next round', async () => {
+    const { app: application, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 3);
+
+    const p1 = await connectWs(wsUrl);
+    p1.send({ type: 'join', room: 'multi', name: 'Alice', color: PLAYER_COLORS[0] });
+    const j1 = await p1.next('joined');
+
+    const p2 = await connectWs(wsUrl);
+    p2.send({ type: 'join', room: 'multi', name: 'Bob', color: PLAYER_COLORS[1] });
+    const j2 = await p2.next('joined');
+
+    const p3 = await connectWs(wsUrl);
+    p3.send({ type: 'join', room: 'multi', name: 'Charlie', color: PLAYER_COLORS[2] });
+    const j3 = await p3.next('joined');
+
+    p1.send({ type: 'start_game', mode: 'geo_time', rounds: 2, includeVideos: false });
+    await p1.next('round_start');
+    await p2.next('round_start');
+    await p3.next('round_start');
+
+    // Non-host cannot continue_without.
+    p2.send({ type: 'continue_without', playerId: j3.playerId });
+    expect((await p2.next('error')).code).toBe('NOT_HOST');
+
+    // Host cannot continue_without while another player (Bob) still hasn't confirmed.
+    p1.send({ type: 'submit_guess', lat: 48.85, lon: 2.35, year: 2010 });
+    p1.send({ type: 'continue_without', playerId: j3.playerId });
+    expect((await p1.next('error')).code).toBe('PLAYERS_STILL_GUESSING');
+
+    // Once Bob confirms too, host can continue without Charlie.
+    p2.send({ type: 'submit_guess', lat: 48.85, lon: 2.35, year: 2010 });
+    p1.send({ type: 'continue_without', playerId: j3.playerId });
+
+    const rev1 = await p1.next('round_reveal');
+    await p3.next('round_reveal');
+    expect(rev1.round).toBe(1);
+    const charlieRes1 = rev1.results.find((r) => r.playerId === j3.playerId)!;
+    expect(charlieRes1.guess).toBeNull();
+    expect(charlieRes1.roundScore).toBe(0);
+    expect(charlieRes1.totalScore).toBe(0);
+
+    // Charlie cannot submit in round 1 after being excluded, and does not block advancing.
+    p1.send({ type: 'ready' });
+    p2.send({ type: 'ready' });
+
+    const r2 = await p3.next('round_start');
+    expect(r2.round).toBe(2);
+
+    // Charlie rejoins round 2 normally!
+    p1.send({ type: 'submit_guess', lat: 48.85, lon: 2.35, year: 2011 });
+    p2.send({ type: 'submit_guess', lat: 48.85, lon: 2.35, year: 2011 });
+    p3.send({ type: 'submit_guess', lat: 48.85, lon: 2.35, year: 2011 });
+    const rev2 = await p3.next('round_reveal');
+    expect(rev2.round).toBe(2);
+    const charlieRes2 = rev2.results.find((r) => r.playerId === j3.playerId)!;
+    expect(charlieRes2.guess).not.toBeNull();
+    expect(charlieRes2.roundScore).toBeGreaterThan(0);
+    void j1;
   });
 
   it('enforces anti-spoiler guarantees, Range/206 media serving, EXIF stripping, and auth', async () => {
@@ -698,7 +787,7 @@ describe('game WebSocket and API integration', () => {
     expect(r1.round).toBe(1);
     expect(r1.totalRounds).toBe(3);
 
-    p1.send({ type: 'skip' });
+    p1.send({ type: 'vote_skip' });
     const r1AfterSkip = await p1.next('round_start');
     expect(r1AfterSkip.round).toBe(1);
     expect(r1AfterSkip.totalRounds).toBe(2);

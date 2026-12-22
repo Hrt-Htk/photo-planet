@@ -174,7 +174,7 @@ export class PlanetControl {
   }
 
   /** Advance by dt seconds. Returns true if anything changed. */
-  update(dt: number, reducedMotion: boolean): boolean {
+  update(dt: number, reducedMotion: boolean, forceIdle = false): boolean {
     dt = Math.min(dt, 0.1);
     const before = this.lat + this.lon * 1000 + this.zoom * 1e6;
     if (this.flight) {
@@ -195,7 +195,7 @@ export class PlanetControl {
       // ease the idle spin in and out rather than snapping
       // the same gentle drift on screen at any zoom: slower in degrees when zoomed in
       const idle = IDLE_SPEED / Math.max(1, this.zoom);
-      const target = this.idleEnabled && !reducedMotion && this.sinceTouch > IDLE_DELAY ? idle : 0;
+      const target = this.idleEnabled && (!reducedMotion || forceIdle) && this.sinceTouch > IDLE_DELAY ? idle : 0;
       this.idleSpeed += (target - this.idleSpeed) * Math.min(1, dt * 0.8);
       if (Math.abs(this.idleSpeed) < 0.001 && target === 0) this.idleSpeed = 0;
       this.lon = wrapLon(this.lon + (this.vLon + this.idleSpeed) * dt);
