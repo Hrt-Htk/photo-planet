@@ -4,3 +4,8 @@ data/
 .env
 *.log
 .DS_Store
+
+# Scratch and env files
+scratch/
+.env.*
+!.env.example

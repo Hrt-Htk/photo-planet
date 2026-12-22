@@ -4,6 +4,11 @@ Self-hosted web app (a gift): upload photos/videos, pin them by GPS metadata on 
 spinnable pixel-art planet over a pixel-art starry sky. Minimalist UI. Ships as
 one Docker container.
 
+If `CLAUDE.local.md` exists, read it too.
+This repo is public: no private names, paths, addresses or personal media.
+The pre-push hook runs `scripts/check-private.sh`; scan issue and PR text with `--text <file>`.
+Never bypass it with `--no-verify`.
+
 **Read `docs/SPEC.md` first.** It is the source of truth for features, design
 direction, architecture and the milestone checklist. Tick milestones off in
 `docs/SPEC.md` as you finish them, and update the spec if you make a deliberate
