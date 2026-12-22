@@ -31,6 +31,8 @@
   .pick { position: relative; }
   .pick input { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; margin: 0; }
   .pick span { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px; font-size: 12px; background: #000c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ai { border-left: 3px solid #6a5acd; padding: 4px 8px; margin-top: 6px; }
+  .ai button { margin-top: 4px; }
   .selection { border: 1px solid #6a5acd; border-radius: 6px; padding: 8px; margin-top: 8px; }
   .search { flex: 1 1 260px; position: relative; }
   .search ul { list-style: none; margin: 2px 0 0; padding: 0; position: absolute; left: 0; right: 0; z-index: 1; background: #2c2845; }
@@ -208,6 +210,20 @@ function eventCard(ev, progress, photoNotes) {
     el('div', { className: 'row' }, useSuggestion, button("Don't know", () => send('unknown')), button('Leave out of game', () => send('leave-out'))),
   );
   describe();
+  // What the model found; refreshed while the page is open.
+  const ai = el('div', { className: 'ai info', hidden: true });
+  where.after(ai);
+  section.showSuggestion = (s) => {
+    ai.hidden = !s || ev.confirmed !== undefined;
+    if (!s) return;
+    ai.replaceChildren(
+      el('div', { textContent: s.place ? `AI (${s.confidence} confidence): ${label(s.place)}` : 'AI: not sure where this is' }),
+      el('div', { className: 'muted', textContent: s.findings }),
+      ...(s.question ? [el('div', { textContent: `Question: ${s.question} (answer in the note below)` })] : []),
+      ...(s.place ? [button('Use this place', async () => { await send('place', s.place); ai.hidden = ev.confirmed !== undefined; })] : []),
+    );
+  };
+  section.dataset.key = ev.eventKey;
   return section;
 }
 
@@ -232,7 +248,14 @@ async function showEvents() {
   };
   const familyCard = el('section', {}, el('h2', { textContent: 'About the family' }), familyBox, el('div', { className: 'row' }, saveFamily));
   $('#main').replaceChildren(familyCard, ...events.map((ev) => eventCard(ev, progress, photos)));
+  await showSuggestions();
 }
+
+async function showSuggestions() {
+  const { suggestions } = await api('/api/suggestions');
+  for (const section of document.querySelectorAll('section[data-key]')) section.showSuggestion(suggestions[section.dataset.key]);
+}
+setInterval(() => showSuggestions().catch(fail), 30000);
 
 async function showFlagged() {
   const { flagged } = await api('/api/flagged');

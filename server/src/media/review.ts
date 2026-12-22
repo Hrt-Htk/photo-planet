@@ -67,6 +67,33 @@ export function reviewServer(opts: ReviewOptions): Server {
     return { events, command, ...readNotes(opts.dataDir) };
   }
 
+  // The model's answers, each with a place to use when it is reasonably sure.
+  function listSuggestions() {
+    const file = path.join(opts.dataDir, 'suggestions.json');
+    if (!existsSync(file)) return { suggestions: {} };
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, Record<string, unknown>>;
+    const suggestions = Object.fromEntries(
+      Object.entries(raw).map(([eventKey, s]) => {
+        const lat = Number(s.lat);
+        const lon = Number(s.lon);
+        const town = String(s.town ?? '');
+        const country = String(s.country ?? '');
+        // prefer the town list's position; the model's coordinates are rough
+        const known = town ? opts.places.search(`${town}, ${country}`, 1)[0] : undefined;
+        const near = known && Math.abs(known.lat - lat) < 2 && Math.abs(known.lon - lon) < 3;
+        const place = near ? known : town && validLatLon(lat, lon) ? { name: town, country, lat, lon } : null;
+        const sure = s.confidence === 'high' || s.confidence === 'medium';
+        return [eventKey, {
+          confidence: String(s.confidence ?? ''),
+          findings: String(s.findings ?? ''),
+          question: String(s.question ?? ''),
+          place: sure ? place : null,
+        }];
+      }),
+    );
+    return { suggestions };
+  }
+
   function checkPlace(place: PlaceMatch) {
     if (!validLatLon(place.lat, place.lon) || typeof place.name !== 'string' || typeof place.country !== 'string') {
       throw new HttpError(400, 'invalid place');
@@ -174,6 +201,7 @@ export function reviewServer(opts: ReviewOptions): Server {
       if (url.pathname === '/') return send('text/html; charset=utf-8', await readFile(PAGE));
       if (url.pathname === '/api/events') return json(listEvents());
       if (url.pathname === '/api/flagged') return json(listFlagged());
+      if (url.pathname === '/api/suggestions') return json(listSuggestions());
       if (url.pathname === '/api/places') return json({ places: opts.places.search(url.searchParams.get('q') ?? '') });
       if (url.pathname.startsWith('/thumb/')) {
         const row = thumbPath.get(url.pathname.slice('/thumb/'.length)) as { thumb_path: string | null } | undefined;

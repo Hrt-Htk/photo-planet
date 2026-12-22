@@ -127,6 +127,14 @@ describe('review page', () => {
     expect((await post('/api/photos', { ids: ['nope'], note: 'x' })).status).toBe(404);
   });
 
+  it('offers the model\'s place only when it is reasonably sure', async () => {
+    const answer = { town: 'Lyon', country: 'France', lat: 45.7, lon: 4.8, findings: 'f', question: 'q' };
+    writeFileSync(path.join(dataDir, 'suggestions.json'), JSON.stringify({ a: { ...answer, confidence: 'high' }, b: { ...answer, confidence: 'low' } }));
+    const { suggestions } = (await (await fetch(`${base}/api/suggestions`)).json()) as { suggestions: Record<string, { place: unknown; question: string }> };
+    expect(suggestions.a!.place).toMatchObject({ name: 'Lyon' });
+    expect(suggestions.b).toMatchObject({ place: null, question: 'q' });
+  });
+
   it('serves the display file', async () => {
     expect((await fetch(`${base}/view/${ids[0]}`)).headers.get('content-type')).toMatch(/^image\//);
     expect((await fetch(`${base}/view/nope`)).status).toBe(404);
