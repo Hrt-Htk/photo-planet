@@ -11,7 +11,8 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
   down to towns, roads, rivers, terrain relief and houses, with town labels and
   OpenStreetMap / Mapterhorn credits. Country borders stay visible when zoomed in.
 - Game: can be limited to photos and videos showing chosen people, read from an
-  Immich server that scanned the same library (`npm run people`). Explore keeps everything.
+  Immich server that scanned the same library (`npm run people`). With `--related`, also
+  photos of the same event or town, except at home. Explore keeps everything.
 - Result screen: the globe frames the real place and every guess, near or far.
 - Library import: a place set by hand for one photo now wins over the camera's GPS.
 - Library import: an event can set its real `year`, used when its items have no date
