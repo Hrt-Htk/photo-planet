@@ -48,6 +48,8 @@ export interface EventPlaceEntry {
   confirmed?: boolean;
   /** The owner's free-text memory of the event, a hint for later place suggestions. */
   note?: string;
+  /** The event's real year. Items without a date, or dated in another year (reset camera clock), get only this year. */
+  year?: number;
 }
 
 export const NOTES_FILE = 'review-notes.json';
@@ -551,14 +553,20 @@ export function deterministicNasId(relPath: string): string {
  * Date precedence: use CSV `date_taken` (full timestamp or YYYY-MM-DD),
  * preserving EXIF/QuickTime `HH:MM:SS` (and any timezone offset) when calendar
  * dates agree. Rows under `Unsorted/No-date` with an empty CSV date never
- * fall back to EXIF dates.
+ * fall back to EXIF dates. An event's own year replaces a missing date or one
+ * in another year.
  */
 export function resolveTakenAt(
   csvDateTaken: string,
   metaTakenAt: string | null,
   metaSubsec: string | null,
-  opts: { noExifFallback?: boolean } = {},
+  opts: { noExifFallback?: boolean; eventYear?: number } = {},
 ): { takenAt: string | null; takenSubsec: string | null } {
+  if (opts.eventYear) {
+    const own = resolveTakenAt(csvDateTaken, metaTakenAt, metaSubsec, { noExifFallback: opts.noExifFallback });
+    const year = String(opts.eventYear);
+    return own.takenAt?.startsWith(year) ? own : { takenAt: year, takenSubsec: null };
+  }
   const trimmed = csvDateTaken.trim();
   if (trimmed) {
     const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}))?/.exec(trimmed);
@@ -1068,6 +1076,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
           });
           const dateNext = resolveTakenAt(r.date_taken, existing.taken_at, existing.taken_subsec, {
             noExifFallback: noDateFolder,
+            eventYear: ev?.year,
           });
           const next = {
             ...evNext,
@@ -1129,6 +1138,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
 
       const { takenAt, takenSubsec } = resolveTakenAt(row.date_taken, meta.takenAt, meta.takenSubsec, {
         noExifFallback: noDateFolder,
+        eventYear: ev?.year,
       });
       const evMeta = resolveEventMetadata({
         own: ownPhotos[id]?.place,
