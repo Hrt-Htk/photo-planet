@@ -22,4 +22,16 @@ describe('cloud clearings over photos', () => {
     // at 70°N a degree of longitude is short, so the patch spans more of them
     expect(at(grid, 70, 8)).toBeGreaterThan(0);
   });
+
+  it('handles 8,500 dense spots quickly and matches unique coordinates', () => {
+    const spots = Array.from({ length: 8500 }, (_, i) => ({
+      lat: 48.8566 + (i % 5) * 0.0005,
+      lon: 2.3522 + (Math.floor(i / 5) % 5) * 0.0005,
+    }));
+    const unique = spots.slice(0, 25);
+    const a = PlanetRenderer.clearingsFor(spots);
+    const b = PlanetRenderer.clearingsFor(unique);
+    expect(a.length).toBe(b.length);
+    expect(a.every((v, i) => v === b[i])).toBe(true);
+  });
 });

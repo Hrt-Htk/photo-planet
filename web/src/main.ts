@@ -393,6 +393,18 @@ addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- start
 
 let appTitle = document.title;
+let exploring = false;
+
+async function enterExplore() {
+  exploring = true;
+  if (!store.loaded) await store.refresh();
+  // open on the most recent memory
+  let latest: (typeof store.placed)[number] | undefined;
+  for (const item of store.placed) {
+    if (!latest || (item.takenAt ?? item.uploadedAt) > (latest.takenAt ?? latest.uploadedAt)) latest = item;
+  }
+  if (latest && scene.control.untouched) scene.control.flyTo(latest.lat, latest.lon, scene.control.zoom, 1.6);
+}
 
 async function requireLogin() {
   if (login.isOpen) return;
@@ -403,9 +415,14 @@ async function requireLogin() {
   scene.setOffset(0, -scene.px.height * 0.1);
   await login.show(appTitle);
   scene.setOffset(0, 0);
-  await store.refresh();
+  if (exploring) await store.refresh();
 }
 auth.onUnauthorized = () => void requireLogin();
+
+function showJoinError(err: unknown) {
+  console.error(err);
+  toast.show('Impossible de joindre la planète. Le serveur est-il lancé ?', undefined, 60_000);
+}
 
 async function start() {
   const cfg = await api.config();
@@ -428,7 +445,6 @@ async function start() {
     ];
   }
   if (cfg.authRequired && !cfg.authenticated) await requireLogin();
-  else await store.refresh();
   if (!cfg.readOnly && !uploader) {
     uploader = new Uploader(ui);
     uploader.onBatchDone = (added) => {
@@ -438,13 +454,9 @@ async function start() {
       if (last && !gallery.isOpen) scene.control.flyTo(last.lat!, last.lon!);
     };
   }
-  // open on the most recent memory
-  const latest = [...store.placed].sort((a, b) => ((a.takenAt ?? a.uploadedAt) < (b.takenAt ?? b.uploadedAt) ? 1 : -1))[0];
-  if (latest && scene.control.untouched) scene.control.flyTo(latest.lat, latest.lon, scene.control.zoom, 1.6);
+  // Defer the media list until after first paint / when exploring.
+  requestAnimationFrame(() => void enterExplore().catch(showJoinError));
 }
-start().catch((err) => {
-  console.error(err);
-  toast.show('Impossible de joindre la planète. Le serveur est-il lancé ?', undefined, 60_000);
-});
+start().catch(showJoinError);
 
-Object.assign(window, { scene, store, viewer });
+Object.assign(window, { scene, viewer });
