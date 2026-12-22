@@ -5,7 +5,8 @@ import { icon } from './icons';
 import { placeName } from './place';
 
 type Mode = 'place' | 'tray' | 'feed';
-/** The feed renders this many thumbnails at a time ("show more" for the rest). */
+/** Place and feed render this many thumbnails at a time ("voir plus" for the rest). */
+const PLACE_PAGE = 120;
 const FEED_PAGE = 240;
 
 /**
@@ -47,6 +48,7 @@ export class Gallery {
   private get live(): boolean {
     return this.mode !== 'place';
   }
+  private placeLimit = PLACE_PAGE;
   private feedLimit = FEED_PAGE;
 
   constructor(parent: HTMLElement) {
@@ -78,6 +80,7 @@ export class Gallery {
   open(items: MediaItem[]): void {
     this.keep = (i) => i.lat !== null;
     this.mode = 'place';
+    this.placeLimit = PLACE_PAGE;
     this.show(items);
     this.title.textContent = placeName(items) || 'Quelque part';
   }
@@ -129,7 +132,10 @@ export class Gallery {
       : this.ids.map((id) => byId.get(id)).filter((i): i is MediaItem => !!i && this.keep(i));
     this.ids = items.map((i) => i.id);
     if (!items.length && this.mode !== 'feed') return this.close();
-    if (this.selected) for (const id of [...this.selected]) if (!this.ids.includes(id)) this.selected.delete(id);
+    if (this.selected) {
+      const idSet = new Set(this.ids);
+      for (const id of this.selected) if (!idSet.has(id)) this.selected.delete(id);
+    }
     this.render(items);
   }
 
@@ -204,10 +210,18 @@ export class Gallery {
         ? `${describeItems(this.items)} sans lieu`
         : `${describeItems(this.items)} sans lieu. Ouvre un élément pour le placer, ou sélectionne-en plusieurs`
       : describeItems(this.items);
+    const shown = this.mode === 'place' ? this.items.slice(0, this.placeLimit) : this.items;
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < this.items.length; i++) indexById.set(this.items[i]!.id, i);
     const groups = new Map<string | null, MediaItem[]>();
-    for (const item of this.items) {
+    for (const item of shown) {
       const key = dayKey(item);
-      groups.set(key, [...(groups.get(key) ?? []), item]);
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = [];
+        groups.set(key, bucket);
+      }
+      bucket.push(item);
     }
     // When a pin covers several towns, say which town each day was in.
     const manyTowns = !this.live && new Set(this.items.map((i) => i.place?.city ?? '')).size > 1;
@@ -216,10 +230,27 @@ export class Gallery {
       const town = manyTowns ? placeName(dayItems, 'short') : '';
       frag.append(h('h3.gallery-day', {}, town ? `${formatDay(day)} · ${town}` : formatDay(day)));
       const row = h('div.gallery-thumbs');
-      for (const item of dayItems) row.append(this.thumb(item));
+      for (const item of dayItems) row.append(this.thumb(item, indexById.get(item.id)!));
       frag.append(row);
     }
+    if (this.items.length > shown.length) {
+      const remaining = this.items.length - shown.length;
+      frag.append(
+        h(
+          'button.text-button.gallery-more',
+          {
+            onclick: () => {
+              this.placeLimit += PLACE_PAGE;
+              this.render(this.items);
+            },
+          },
+          `voir plus (${remaining} de plus)`,
+        ),
+      );
+    }
+    const scrollTop = this.grid.scrollTop;
     this.grid.replaceChildren(frag);
+    this.grid.scrollTop = scrollTop;
     this.renderSelection();
   }
 
@@ -228,10 +259,17 @@ export class Gallery {
     this.items = [...items].sort(byUploadNewest);
     this.sub.textContent = this.items.length ? `${describeItems(this.items)} · du plus récent au plus ancien` : '';
     const shown = this.items.slice(0, this.feedLimit);
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < this.items.length; i++) indexById.set(this.items[i]!.id, i);
     const groups = new Map<string, MediaItem[]>();
     for (const item of shown) {
       const key = uploadDayKey(item);
-      groups.set(key, [...(groups.get(key) ?? []), item]);
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = [];
+        groups.set(key, bucket);
+      }
+      bucket.push(item);
     }
     // the day's full count, even if only some of it is shown so far
     const totals = new Map<string, number>();
@@ -245,7 +283,7 @@ export class Gallery {
     for (const [day, dayItems] of groups) {
       frag.append(h('h3.gallery-day', {}, `${formatUploadDay(day)} · ${plural(totals.get(day) ?? dayItems.length, 'envoi')}`));
       const row = h('div.gallery-thumbs');
-      for (const item of dayItems) row.append(this.thumb(item));
+      for (const item of dayItems) row.append(this.thumb(item, indexById.get(item.id)!));
       frag.append(row);
     }
     if (this.items.length > shown.length) {
@@ -263,12 +301,13 @@ export class Gallery {
         ),
       );
     }
+    const scrollTop = this.grid.scrollTop;
     this.grid.replaceChildren(frag);
+    this.grid.scrollTop = scrollTop;
     this.renderSelection();
   }
 
-  private thumb(item: MediaItem): HTMLElement {
-    const index = this.items.indexOf(item);
+  private thumb(item: MediaItem, index: number): HTMLElement {
     const label = `${item.kind === 'video' ? 'Vidéo' : 'Photo'} ${item.name}`;
     const selected = this.selected?.has(item.id) ?? false;
     const btn = h(`button.thumb${selected ? '.selected' : ''}`, {

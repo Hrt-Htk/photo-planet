@@ -14,6 +14,7 @@ class Store {
   /** Called with duplicates the server removed among this page's uploads. */
   onMerges: ((merges: Merge[]) => void) | null = null;
   private pollTimer: number | undefined;
+  private inflight: Promise<void> | null = null;
 
   subscribe(fn: Listener): () => void {
     this.listeners.add(fn);
@@ -29,13 +30,21 @@ class Store {
     }
   }
 
-  async refresh(): Promise<void> {
-    const { items, merges = [] } = await api.list();
-    this.items = items;
-    this.loaded = true;
-    this.emit();
-    this.latestMerges = merges;
-    this.reportMerges();
+  refresh(): Promise<void> {
+    if (this.inflight) return this.inflight;
+    this.inflight = (async () => {
+      try {
+        const { items, merges = [] } = await api.list();
+        this.items = items;
+        this.loaded = true;
+        this.emit();
+        this.latestMerges = merges;
+        this.reportMerges();
+      } finally {
+        this.inflight = null;
+      }
+    })();
+    return this.inflight;
   }
 
   /** Note an upload from this page (its merge may already have been listed by a poll). */
