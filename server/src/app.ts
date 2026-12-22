@@ -5,10 +5,12 @@ import fastifyCompress from '@fastify/compress';
 import fastifyCookie from '@fastify/cookie';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
+import fastifyWebsocket from '@fastify/websocket';
 import { config as envConfig, type Config } from './config.js';
 import { registerAuth } from './auth.js';
 import type { AppContext } from './context.js';
 import { openDb } from './db.js';
+import { registerGame } from './game/routes.js';
 import { Places } from './geo/places.js';
 import { Deduper } from './media/dedupe.js';
 import { extractMetadata } from './media/metadata.js';
@@ -69,16 +71,24 @@ export function buildApp(overrides: Partial<Config> = {}) {
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'same-origin');
   });
+  // Close upgrade sockets rejected in onRequest before @fastify/websocket sets req.ws.
+  app.addHook('onResponse', (req, _reply, done) => {
+    if (req.raw.headers.upgrade && !req.ws) req.raw.socket?.end();
+    done();
+  });
 
   app.register(fastifyCompress, { global: true });
   app.register(fastifyCookie, { secret: config.sessionSecret });
   registerAuth(app, config);
+  app.register(fastifyWebsocket);
 
   if (config.readOnlyMode) {
     app.addHook('onRequest', async (req, reply) => {
       const urlPath = req.url.split('?')[0]!;
-      const isAuthPost = req.method === 'POST' && (urlPath === '/api/login' || urlPath === '/api/logout');
-      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !isAuthPost) {
+      const isAllowedPost =
+        req.method === 'POST' &&
+        (urlPath === '/api/login' || urlPath === '/api/logout' || urlPath === '/api/game/scores');
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !isAllowedPost) {
         return reply.code(403).send({ error: 'mode lecture seule activé' });
       }
     });
@@ -120,6 +130,9 @@ export function buildApp(overrides: Partial<Config> = {}) {
   }));
 
   app.register(async (scope) => mediaRoutes(scope, ctx));
+  app.register(async (scope) => {
+    registerGame(scope, ctx);
+  });
 
   const indexFile = path.join(config.webDist, 'index.html');
   if (existsSync(indexFile)) {
