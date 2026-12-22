@@ -467,4 +467,17 @@ describe('rasterizeVectorTile', () => {
     expect(res11.data[128 * TILE_SIZE + 128]! & 31).toBe(MAT.lake);
     expect(res11.data[129 * TILE_SIZE + 128]! & 31).toBe(MAT.grass);
   });
+
+  it('draws country borders on land, but not at sea and not for regions', () => {
+    const line = (kind: string, y: number) => ({ type: 2 as const, props: { kind }, geom: encodeLine([[0, y], [4096, y]]) });
+    const mvt = buildMvt([
+      { name: 'earth', features: [{ type: 3, props: { kind: 'earth' }, geom: encodeRings([[[0, 0], [2048, 0], [2048, 4096], [0, 4096]]]) }] },
+      { name: 'boundaries', features: [line('country', 1024), line('region', 3072)] },
+    ]);
+    const { data } = rasterizeVectorTile(mvt, 8, 131, 93, null);
+    const mat = (x: number, y: number) => data[y * TILE_SIZE + x]! & 31;
+    expect(mat(50, 64)).toBe(MAT.border);
+    expect(mat(200, 64)).toBe(MAT.deep);
+    expect(mat(50, 192)).toBe(MAT.grass);
+  });
 });

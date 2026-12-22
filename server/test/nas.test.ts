@@ -591,6 +591,12 @@ describe('extractEvents and importNas', () => {
         game_eligible: 0,
       });
 
+      // A place the owner gave one photo beats a wrong camera GPS.
+      const nice = { lat: 43.7102, lon: 7.262, city: 'Nice', country: 'France' };
+      writeFileSync(path.join(dataDir, 'review-notes.json'), JSON.stringify({ family: '', photos: { [p1.id as string]: { place: nice } } }));
+      await importNas({ mediaRoot, storage, db, manifestPath, eventPlacesPath, resume: true });
+      expect(db.prepare('SELECT * FROM media WHERE id = ?').get(p1.id)).toMatchObject({ location_source: 'manual', place_city: 'Nice', lat: 43.7102 });
+
       // Once the owner sets the event's year, the doubtful date no longer matters.
       evCheck.year = 2015;
       writeFileSync(eventPlacesPath, JSON.stringify(eventsDoc, null, 2));

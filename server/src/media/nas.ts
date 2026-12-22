@@ -902,7 +902,7 @@ function resolveEventMetadata(params: {
   eventKey: string;
   excluded: boolean;
   places: Places;
-  /** A place the owner gave this one item; it beats the event's, not the camera's. */
+  /** A place the owner gave this one item; it beats the camera's (GPS can be wrong) and the event's. */
   own?: PhotoPlace;
 }) {
   const { own, exifLoc, ev, fallbackEventName, eventKey, excluded, places } = params;
@@ -912,7 +912,10 @@ function resolveEventMetadata(params: {
   let placeCity: string | null = null;
   let placeCountry: string | null = null;
 
-  if (exifLoc) {
+  if (own) {
+    ({ lat, lon, city: placeCity, country: placeCountry } = own);
+    locationSource = 'manual';
+  } else if (exifLoc) {
     lat = exifLoc.lat;
     lon = exifLoc.lon;
     locationSource = 'exif';
@@ -924,9 +927,6 @@ function resolveEventMetadata(params: {
       placeCity = looked.city;
       placeCountry = looked.country;
     }
-  } else if (own) {
-    ({ lat, lon, city: placeCity, country: placeCountry } = own);
-    locationSource = 'manual';
   } else if (ev?.confirmed && ev.lat !== null && ev.lon !== null) {
     lat = ev.lat;
     lon = ev.lon;

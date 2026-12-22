@@ -36,6 +36,7 @@ DETAIL_RAMPS[MAT.buildingRoofA] = [C.landNight, C.pinDark, C.pinDark];
 DETAIL_RAMPS[MAT.buildingRoofB] = [C.landNight, C.desertDark, C.desertDark];
 DETAIL_RAMPS[MAT.buildingRoofC] = [C.landNight, C.desertDark, C.desert];
 DETAIL_RAMPS[MAT.buildingShadow] = [C.landNight, C.landNight, C.rockDark];
+DETAIL_RAMPS[MAT.border] = [C.landNight, C.landNight, C.landNight];
 const DETAIL_FLAT = new Uint32Array(DETAIL_RAMPS.flat());
 const RELIEF_BIAS = new Float32Array([-0.46, -0.34, -0.22, -0.11, 0, 0.1, 0.2, 0.3]);
 const HIGH_CONTRAST_RAMPS = RAMPS.map((r) => [...r]);
