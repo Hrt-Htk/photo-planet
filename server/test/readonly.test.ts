@@ -94,6 +94,8 @@ describe('READ_ONLY_MODE', () => {
 
     expect((await app.inject({ method: 'GET', url: '/api/media', headers: { cookie } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'DELETE', url: '/api/media/missing', headers: { cookie } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'DELETE', url: '/api/login', headers: { cookie } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PATCH', url: '/api/logout', headers: { cookie } })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie } })).statusCode).toBe(200);
   });
 });

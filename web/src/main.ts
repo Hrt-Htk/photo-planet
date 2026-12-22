@@ -98,7 +98,7 @@ const emptyHint = h(
   { hidden: true },
   coarse
     ? 'Une petite planète tranquille. Touche + pour ajouter ta première photo'
-    : 'Une petite planète tranquille. Dépose une photo ici, ou appuie sur +',
+    : 'Une petite planète tranquille. Dépose une photo ici, ou clique sur +',
 );
 ui.append(unplacedButton, emptyHint);
 
@@ -235,7 +235,7 @@ async function placeItems(lat: number, lon: number) {
     store.upsert(...placed);
     const place = placeName(placed);
     const what = placed.length === 1 ? 'Placé' : `${placed.length} placés`;
-    toast.show(place ? `${what} à ${place}` : what, { label: 'annuler', run: () => void restore(before) });
+    toast.show(place ? `${what} · ${place}` : what, { label: 'annuler', run: () => void restore(before) });
   } catch (err) {
     toast.show(`Impossible de placer ${items.length === 1 ? "l'élément" : 'les éléments'} : ${(err as Error).message}`);
   }
@@ -261,7 +261,7 @@ async function restore(before: { id: string; lat: number | null; lon: number | n
 async function unplace(item: MediaItem) {
   try {
     store.upsert(await api.setLocation(item.id, null, null));
-    toast.show('Déplacé dans sans lieu', {
+    toast.show('Lieu retiré', {
       label: 'annuler',
       run: () => void api.setLocation(item.id, item.lat, item.lon).then((i) => store.upsert(i)),
     });
@@ -417,7 +417,7 @@ async function start() {
     ? 'Une petite planète tranquille.'
     : coarse
       ? 'Une petite planète tranquille. Touche + pour ajouter ta première photo'
-      : 'Une petite planète tranquille. Dépose une photo ici, ou appuie sur +';
+      : 'Une petite planète tranquille. Dépose une photo ici, ou clique sur +';
   if (!cfg.readOnly) {
     viewer.actionsFor = (item) => [
       item.lat === null

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { MediaItem } from '../src/api';
-import { byUploadNewest, formatUploadDay, uploadDayKey } from '../src/format';
+import { byUploadNewest, formatUploadDay, plural, uploadDayKey } from '../src/format';
 
 const item = (uploadedAt: string, name = 'x') => ({ uploadedAt, name }) as MediaItem;
+
+describe('plural', () => {
+  it('uses singular for 0 and 1 in French', () => {
+    expect(plural(0, 'photo')).toBe('0 photo');
+    expect(plural(1, 'photo')).toBe('1 photo');
+    expect(plural(2, 'photo')).toBe('2 photos');
+  });
+});
 
 describe('upload days (feed)', () => {
   it('uses the local calendar day of the upload', () => {

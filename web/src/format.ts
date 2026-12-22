@@ -32,7 +32,7 @@ export function byDate(a: MediaItem, b: MediaItem): number {
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
+  return `${n} ${n <= 1 ? one : many}`;
 }
 
 export function describeItems(items: MediaItem[]): string {

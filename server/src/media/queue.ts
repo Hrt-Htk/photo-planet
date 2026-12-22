@@ -4,6 +4,15 @@ import type { Storage } from '../storage.js';
 import type { Deduper } from './dedupe.js';
 import { deriveFiles, MissingToolError } from './derive.js';
 import type { MediaRepo } from './repo.js';
+import type { MediaRow } from './types.js';
+
+function userError(err: unknown, row: MediaRow): string {
+  if (err instanceof MissingToolError) return err.message;
+  if (row.mime === 'image/heic' || row.mime === 'image/heif') {
+    return row.display_path ? 'impossible de traiter cette photo' : 'impossible de décoder ce fichier HEIC';
+  }
+  return row.kind === 'video' ? 'impossible de traiter cette vidéo' : 'impossible de traiter cette photo';
+}
 
 /**
  * Makes derived files one item at a time, in the background. The heavy work
@@ -94,7 +103,7 @@ export class JobQueue {
       const message = (err as Error).message;
       if (err instanceof MissingToolError) this.log.warn(`${id}: ${message}`);
       else this.log.error(`processing ${id} failed: ${message}`);
-      save({ status: 'failed', error: message.slice(0, 500) });
+      save({ status: 'failed', error: userError(err, row) });
     }
     if (this.stopped) return;
     // Deleted while we were working on it: don't leave files behind.

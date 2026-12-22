@@ -114,7 +114,7 @@ describe('derived files', () => {
     await app.ctx.queue.idle();
     const row = app.ctx.repo.get(res.json().results[0].item.id)!;
     expect(row.status).toBe('failed');
-    expect(row.error).toBeTruthy();
+    expect(row.error).toBe('impossible de traiter cette photo');
     const item = (await app.inject({ method: 'GET', url: `/api/media/${row.id}` })).json().item;
     expect(item).toMatchObject({ status: 'failed', error: row.error, thumbUrl: null });
   });

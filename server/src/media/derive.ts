@@ -91,7 +91,7 @@ async function deriveVideo(row: MediaRow, storage: Storage, save: (f: DerivedFie
   }
   const input = storage.abs(row.original_path);
   const probe = await ffprobe(input);
-  if (!probe) throw new Error('impossible de lire la vidéo');
+  if (!probe) throw new Error('could not read video');
   const duration = Number(probe.format?.duration);
   const dir = storage.derivedDirFor(row.id);
 

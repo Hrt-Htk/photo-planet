@@ -32,7 +32,7 @@ export class Gallery {
   private deleteButton: HTMLButtonElement;
   private deleteLabel = document.createTextNode('supprimer');
   private deleteTimer: number | undefined;
-  readOnly = false;
+  readOnly = true;
   /** Tray select mode: ids of the chosen items, or null when not selecting. */
   private selected: Set<string> | null = null;
   private selectButton: HTMLButtonElement;
@@ -226,7 +226,7 @@ export class Gallery {
   /** Every upload, newest first, under the (local) day it was uploaded. */
   private renderFeed(items: MediaItem[]) {
     this.items = [...items].sort(byUploadNewest);
-    this.sub.textContent = this.items.length ? `${describeItems(this.items)} · plus récents d'abord` : '';
+    this.sub.textContent = this.items.length ? `${describeItems(this.items)} · du plus récent au plus ancien` : '';
     const shown = this.items.slice(0, this.feedLimit);
     const groups = new Map<string, MediaItem[]>();
     for (const item of shown) {
@@ -249,6 +249,7 @@ export class Gallery {
       frag.append(row);
     }
     if (this.items.length > shown.length) {
+      const remaining = this.items.length - shown.length;
       frag.append(
         h(
           'button.text-button.gallery-more',
@@ -258,7 +259,7 @@ export class Gallery {
               this.render(this.items);
             },
           },
-          `voir plus (${this.items.length - shown.length} plus anciens)`,
+          `voir plus (${remaining} plus ${remaining === 1 ? 'ancien' : 'anciens'})`,
         ),
       );
     }

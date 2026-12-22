@@ -67,8 +67,8 @@ export class Placing {
     );
     this.heading.textContent =
       items.length === 1
-        ? 'Touche la planète où cela a été pris'
-        : `Touche la planète où ces ${items.length} éléments ont été pris`;
+        ? 'Indique sur la planète où cela a été pris'
+        : `Indique sur la planète où ces ${items.length} éléments ont été pris`;
     this.input.value = '';
     this.setMatches([]);
     this.el.hidden = false;
