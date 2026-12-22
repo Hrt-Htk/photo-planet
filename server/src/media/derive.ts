@@ -87,7 +87,7 @@ export function planVideo(mime: string, probe: Probe): VideoPlan {
 
 async function deriveVideo(row: MediaRow, storage: Storage, save: (f: DerivedFields) => void, signal?: AbortSignal) {
   if (!(await hasTool('ffmpeg')) || !(await hasTool('ffprobe'))) {
-    throw new MissingToolError('ffmpeg is not installed, so no video thumbnail or browser version was made');
+    throw new MissingToolError("ffmpeg est absent : aucune miniature vidéo ni version navigateur n'a été créée");
   }
   const input = storage.abs(row.original_path);
   const probe = await ffprobe(input);

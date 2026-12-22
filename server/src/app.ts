@@ -71,6 +71,32 @@ export function buildApp(overrides: Partial<Config> = {}) {
   app.register(fastifyCookie, { secret: config.sessionSecret });
   registerAuth(app, config);
 
+  if (config.readOnlyMode) {
+    app.addHook('onRequest', async (req, reply) => {
+      const urlPath = req.url.split('?')[0]!;
+      const isAuthPost = req.method === 'POST' && (urlPath === '/api/login' || urlPath === '/api/logout');
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !isAuthPost) {
+        return reply.code(403).send({ error: 'mode lecture seule activé' });
+      }
+    });
+  }
+
+  app.setNotFoundHandler(async (_req, reply) => reply.code(404).send({ error: 'introuvable' }));
+  app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
+    const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    if (status >= 500) app.log.error(err);
+    else app.log.warn(err.message);
+    const error =
+      status === 413
+        ? 'fichier trop volumineux'
+        : status === 415
+          ? 'type de fichier non pris en charge'
+          : status < 500
+            ? 'requête invalide'
+            : 'erreur du serveur';
+    return reply.code(status).send({ error });
+  });
+
   app.register(fastifyMultipart, {
     limits: { fileSize: Math.round(config.maxUploadMb * 1024 * 1024), files: 100, fields: 10 },
   });
@@ -85,6 +111,7 @@ export function buildApp(overrides: Partial<Config> = {}) {
     authRequired: Boolean(config.appPassword),
     authenticated: req.authed,
     maxUploadMb: config.maxUploadMb,
+    readOnly: config.readOnlyMode,
   }));
 
   app.register(async (scope) => mediaRoutes(scope, ctx));

@@ -66,3 +66,31 @@ describe('fling', () => {
     expect(c.lon).toBe(before);
   });
 });
+
+describe('dragBy and flyTo', () => {
+  it('scales horizontal drag by 1 / max(0.25, cos(lat))', () => {
+    const at = (lat: number) => {
+      const c = new PlanetControl();
+      c.lat = lat;
+      c.lon = 0;
+      c.dragBy(-10, 0, 100, 1000);
+      return c.lon;
+    };
+    const eq = at(0);
+    expect(at(60)).toBeCloseTo(eq / Math.cos((60 * Math.PI) / 180), 5);
+    expect(at(80)).toBeCloseTo(eq / 0.25, 5);
+  });
+
+  it('interpolates zoom geometrically during flyTo', () => {
+    const c = new PlanetControl();
+    c.idleEnabled = false;
+    c.maxZoom = 10;
+    c.setZoom(1);
+    c.flyTo(10, 20, 4, 1.0);
+    // At t = 0.5, easeInOut(0.5) = 0.5 → geometric mean sqrt(1 * 4) = 2 (arithmetic would be 2.5).
+    for (let i = 0; i < 5; i++) c.update(0.1, false);
+    expect(c.zoom).toBeCloseTo(2, 5);
+    for (let i = 0; i < 5; i++) c.update(0.1, false);
+    expect(c.zoom).toBeCloseTo(4, 5);
+  });
+});

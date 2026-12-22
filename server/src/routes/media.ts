@@ -14,21 +14,21 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post<{ Body: { ids?: unknown } }>('/api/merges/undo', async (req, reply) => {
     const ids = req.body?.ids;
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((i) => Number.isInteger(i))) {
-      return reply.code(400).send({ error: 'ids must be a non-empty list of merge ids' });
+      return reply.code(400).send({ error: "ids doit être une liste non vide d'identifiants de fusion" });
     }
     const { items, undone } = await ctx.deduper.undo(ids as number[]);
-    if (undone === 0) return reply.code(404).send({ error: 'nothing to undo (it may have expired)' });
+    if (undone === 0) return reply.code(404).send({ error: 'rien à annuler (le délai a peut-être expiré)' });
     return { items: items.map(toItem), undone };
   });
 
   app.get<{ Params: { id: string } }>('/api/media/:id', async (req, reply) => {
     const row = repo.get(req.params.id);
-    if (!row) return reply.code(404).send({ error: 'not found' });
+    if (!row) return reply.code(404).send({ error: 'introuvable' });
     return { item: toItem(row) };
   });
 
   app.post('/api/media', async (req, reply) => {
-    if (!req.isMultipart()) return reply.code(400).send({ error: 'expected multipart/form-data' });
+    if (!req.isMultipart()) return reply.code(400).send({ error: 'requête multipart/form-data attendue' });
     const results: { name: string; item?: ReturnType<typeof rowToItem>; duplicate?: boolean; error?: string }[] = [];
     let worstStatus = 0;
     for await (const part of req.files()) {
@@ -44,7 +44,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
         results.push({ name: part.filename, error: err.message });
       }
     }
-    if (results.length === 0) return reply.code(400).send({ error: 'no files' });
+    if (results.length === 0) return reply.code(400).send({ error: 'aucun fichier' });
     // A single failed file gets a proper error status; batches report per file.
     const status = results.length === 1 && results[0]!.error ? worstStatus : 201;
     return reply.code(status).send({ results });
@@ -53,7 +53,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
   // Search towns by name (for placing photos by typing).
   app.get<{ Querystring: { q?: string } }>('/api/places', async (req, reply) => {
     const q = (req.query.q ?? '').slice(0, 100);
-    if (!q.trim()) return reply.code(400).send({ error: 'q is required' });
+    if (!q.trim()) return reply.code(400).send({ error: 'q est requis' });
     return { places: ctx.places().search(q) };
   });
 
@@ -61,12 +61,12 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.patch<{ Body: { ids?: unknown; lat?: unknown; lon?: unknown } }>('/api/media', async (req, reply) => {
     const { ids, lat, lon } = req.body ?? {};
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((i) => typeof i === 'string')) {
-      return reply.code(400).send({ error: 'ids must be a non-empty list of item ids' });
+      return reply.code(400).send({ error: "ids doit être une liste non vide d'identifiants" });
     }
     const loc = parseLocation(lat, lon);
-    if (!loc) return reply.code(400).send({ error: 'lat and lon must both be numbers in range, or both null' });
+    if (!loc) return reply.code(400).send({ error: 'lat et lon doivent être deux nombres valides, ou tous deux null' });
     const rows = (ids as string[]).map((id) => repo.get(id));
-    if (rows.some((r) => !r)) return reply.code(404).send({ error: 'not found' });
+    if (rows.some((r) => !r)) return reply.code(404).send({ error: 'introuvable' });
     ctx.db.transaction(() => {
       for (const row of rows) repo.setLocation(row!.id, loc.lat, loc.lon, loc.lat === null ? null : 'manual');
     })();
@@ -77,9 +77,9 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
     '/api/media/:id',
     async (req, reply) => {
       const row = repo.get(req.params.id);
-      if (!row) return reply.code(404).send({ error: 'not found' });
+      if (!row) return reply.code(404).send({ error: 'introuvable' });
       const loc = parseLocation(req.body?.lat, req.body?.lon);
-      if (!loc) return reply.code(400).send({ error: 'lat and lon must both be numbers in range, or both null' });
+      if (!loc) return reply.code(400).send({ error: 'lat et lon doivent être deux nombres valides, ou tous deux null' });
       repo.setLocation(row.id, loc.lat, loc.lon, loc.lat === null ? null : 'manual');
       return { item: toItem(repo.get(row.id)!) };
     },
@@ -89,10 +89,10 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.delete<{ Body: { ids?: unknown } }>('/api/media', async (req, reply) => {
     const ids = req.body?.ids;
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((i) => typeof i === 'string')) {
-      return reply.code(400).send({ error: 'ids must be a non-empty list of item ids' });
+      return reply.code(400).send({ error: "ids doit être une liste non vide d'identifiants" });
     }
     const rows = (ids as string[]).map((id) => repo.get(id));
-    if (rows.some((r) => !r)) return reply.code(404).send({ error: 'not found' });
+    if (rows.some((r) => !r)) return reply.code(404).send({ error: 'introuvable' });
     ctx.db.transaction(() => {
       for (const row of rows) repo.delete(row!.id);
     })();
@@ -105,7 +105,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.delete<{ Params: { id: string } }>('/api/media/:id', async (req, reply) => {
     const row = repo.get(req.params.id);
-    if (!row) return reply.code(404).send({ error: 'not found' });
+    if (!row) return reply.code(404).send({ error: 'introuvable' });
     repo.delete(row.id);
     await storage.removeItemFiles(row.id, row.original_path);
     await ctx.deduper.forget(row.id);
@@ -118,13 +118,13 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.get<{ Params: { id: string } }>('/media/:id/thumb', async (req, reply) => {
     const row = repo.get(req.params.id);
-    if (!row?.thumb_path) return reply.code(404).send({ error: 'not found' });
+    if (!row?.thumb_path) return reply.code(404).send({ error: 'introuvable' });
     return reply.header('cache-control', cache).sendFile(row.thumb_path, storage.root);
   });
 
   app.get<{ Params: { id: string } }>('/media/:id/display', async (req, reply) => {
     const row = repo.get(req.params.id);
-    if (!row) return reply.code(404).send({ error: 'not found' });
+    if (!row) return reply.code(404).send({ error: 'introuvable' });
     return reply.header('cache-control', cache).sendFile(row.display_path ?? row.original_path, storage.root);
   });
 
@@ -132,7 +132,7 @@ export function mediaRoutes(app: FastifyInstance, ctx: AppContext): void {
     '/media/:id/original',
     async (req, reply) => {
       const row = repo.get(req.params.id);
-      if (!row) return reply.code(404).send({ error: 'not found' });
+      if (!row) return reply.code(404).send({ error: 'introuvable' });
       if (req.query.download !== undefined) {
         const safe = row.original_name.replace(/["\\\r\n]/g, '_');
         reply.header(

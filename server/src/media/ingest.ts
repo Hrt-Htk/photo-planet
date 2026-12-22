@@ -45,7 +45,7 @@ export async function ingest(
   const type = acceptedType(file.filename, file.mimetype);
   if (!type) {
     file.stream.resume();
-    throw new UploadError(415, 'unsupported file type');
+    throw new UploadError(415, 'type de fichier non pris en charge');
   }
 
   const id = newId();
@@ -59,8 +59,8 @@ export async function ingest(
 
   try {
     await pipeline(file.stream, createWriteStream(tmp));
-    if (file.stream.truncated) throw new UploadError(413, 'file too large');
-    if (size === 0) throw new UploadError(400, 'empty file');
+    if (file.stream.truncated) throw new UploadError(413, 'fichier trop volumineux');
+    if (size === 0) throw new UploadError(400, 'fichier vide');
   } catch (err) {
     await rm(tmp, { force: true });
     throw err;

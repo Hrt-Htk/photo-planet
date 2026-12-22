@@ -1,4 +1,4 @@
-import { clamp, lonDelta, wrapLon } from './geo';
+import { clamp, DEG, lonDelta, wrapLon } from './geo';
 
 const IDLE_SPEED = -2.4; // deg/s; negative = the surface drifts west → east, like the real Earth
 const IDLE_DELAY = 3.5; // seconds after the last touch before idle spin resumes
@@ -77,7 +77,7 @@ export class PlanetControl {
     this.sinceTouch = 0;
     // A full disc-width drag turns the globe by ~115°: feels like grabbing the surface.
     const k = 57.3 / r;
-    const dLon = -dx * k;
+    const dLon = (-dx * k) / Math.max(0.25, Math.cos(this.lat * DEG));
     const dLat = dy * k;
     this.lon = wrapLon(this.lon + dLon);
     this.lat = clamp(this.lat + dLat, -MAX_LAT, MAX_LAT);
@@ -183,7 +183,7 @@ export class PlanetControl {
       const e = easeInOut(Math.min(1, f.t / f.duration));
       this.lat = f.fromLat + f.dLat * e;
       this.lon = wrapLon(f.fromLon + f.dLon * e);
-      this.zoom = f.fromZoom + (f.toZoom - f.fromZoom) * e;
+      this.zoom = f.t >= f.duration ? f.toZoom : f.fromZoom * (f.toZoom / f.fromZoom) ** e;
       if (f.t >= f.duration) this.flight = null;
     } else if (!this.dragging) {
       this.sinceTouch += dt;

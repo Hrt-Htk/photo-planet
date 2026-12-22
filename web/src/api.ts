@@ -47,6 +47,7 @@ export interface AppConfig {
   authRequired: boolean;
   authenticated: boolean;
   maxUploadMb: number;
+  readOnly: boolean;
 }
 
 export class HttpError extends Error {
@@ -61,28 +62,69 @@ export class HttpError extends Error {
 /** Called when the session has expired (any 401 outside of login itself). */
 export const auth = { onUnauthorized: () => {} };
 
+function httpFallback(status: number): string {
+  switch (status) {
+    case 400:
+      return 'requête invalide';
+    case 401:
+      return 'connexion requise';
+    case 403:
+      return 'action non autorisée';
+    case 404:
+      return 'introuvable';
+    case 413:
+      return 'fichier trop volumineux';
+    case 415:
+      return 'type de fichier non pris en charge';
+    case 429:
+      return 'trop de tentatives';
+    default:
+      return status >= 500 ? 'erreur du serveur' : `erreur HTTP ${status}`;
+  }
+}
+
+function extractError(body: unknown, status: number): string {
+  if (body && typeof body === 'object') {
+    const b = body as { error?: unknown; statusCode?: unknown; message?: unknown };
+    // Ignore Fastify's default { statusCode, error: "Bad Request", message: "..." } payload.
+    if (typeof b.error === 'string' && b.error && !(typeof b.statusCode === 'number' && typeof b.message === 'string')) {
+      return b.error;
+    }
+  }
+  return httpFallback(status);
+}
+
+async function request(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new Error('erreur réseau');
+  }
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (res.status === 401 && !res.url.endsWith('/api/login')) auth.onUnauthorized();
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new HttpError(res.status, body.error ?? res.statusText);
+    const body = await res.json().catch(() => null);
+    throw new HttpError(res.status, extractError(body, res.status));
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 export const api = {
-  config: () => fetch('/api/config').then((r) => json<AppConfig>(r)),
+  config: () => request('/api/config').then((r) => json<AppConfig>(r)),
   /** Every item, and duplicates removed in the last few minutes. */
-  list: () => fetch('/api/media').then((r) => json<{ items: MediaItem[]; merges?: Merge[] }>(r)),
+  list: () => request('/api/media').then((r) => json<{ items: MediaItem[]; merges?: Merge[] }>(r)),
   /** Bring back copies removed as duplicates. */
   undoMerges: (ids: number[]) =>
-    fetch('/api/merges/undo', {
+    request('/api/merges/undo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ids }),
     }).then((r) => json<{ items: MediaItem[]; undone: number }>(r)),
   setLocation: (id: string, lat: number | null, lon: number | null) =>
-    fetch(`/api/media/${id}`, {
+    request(`/api/media/${id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ lat, lon }),
@@ -91,7 +133,7 @@ export const api = {
       .then((r) => r.item),
   /** Set or clear the location of several items at once. */
   setLocations: (ids: string[], lat: number | null, lon: number | null) =>
-    fetch('/api/media', {
+    request('/api/media', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ids, lat, lon }),
@@ -99,19 +141,19 @@ export const api = {
       .then((r) => json<{ items: MediaItem[] }>(r))
       .then((r) => r.items),
   searchPlaces: (q: string, signal?: AbortSignal) =>
-    fetch(`/api/places?q=${encodeURIComponent(q)}`, { signal })
+    request(`/api/places?q=${encodeURIComponent(q)}`, { signal })
       .then((r) => json<{ places: PlaceMatch[] }>(r))
       .then((r) => r.places),
   /** Delete several items and their files. */
   removeMany: (ids: string[]) =>
-    fetch('/api/media', {
+    request('/api/media', {
       method: 'DELETE',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ids }),
     }).then((r) => json<{ deleted: number }>(r)),
-  remove: (id: string) => fetch(`/api/media/${id}`, { method: 'DELETE' }).then((r) => json<void>(r)),
+  remove: (id: string) => request(`/api/media/${id}`, { method: 'DELETE' }).then((r) => json<void>(r)),
   login: (password: string) =>
-    fetch('/api/login', {
+    request('/api/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ password }),
@@ -137,9 +179,9 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
       const body = xhr.response as { results?: UploadResult[]; error?: string } | null;
       const result = body?.results?.[0];
       if (result) resolve(result);
-      else resolve({ name: file.name, error: body?.error ?? `upload failed (${xhr.status})` });
+      else resolve({ name: file.name, error: extractError(body, xhr.status) });
     };
-    xhr.onerror = () => resolve({ name: file.name, error: 'network error' });
+    xhr.onerror = () => resolve({ name: file.name, error: 'erreur réseau' });
     const form = new FormData();
     form.append('file', file, file.name);
     xhr.send(form);

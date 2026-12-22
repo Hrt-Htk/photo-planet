@@ -16,15 +16,15 @@ export class Login {
       type: 'password',
       name: 'password',
       autocomplete: 'current-password',
-      placeholder: 'password',
-      'aria-label': 'Password',
+      placeholder: 'mot de passe',
+      'aria-label': 'Mot de passe',
       required: true,
     });
     this.el = h(
       'form.login',
       { hidden: true },
       this.heading,
-      h('div.login-row', {}, this.input, h('button.icon-button.login-go', { type: 'submit', 'aria-label': 'Enter' }, icon('right'))),
+      h('div.login-row', {}, this.input, h('button.icon-button.login-go', { type: 'submit', 'aria-label': 'Entrer' }, icon('right'))),
       this.error,
     );
     this.el.addEventListener('submit', (e) => {
@@ -55,7 +55,7 @@ export class Login {
       document.body.classList.remove('locked');
       this.resolve?.();
     } catch (err) {
-      this.error.textContent = err instanceof HttpError ? err.message : 'could not reach the planet';
+      this.error.textContent = err instanceof HttpError ? err.message : 'impossible de joindre la planète';
       void this.el.offsetWidth; // restart the animation
       this.el.classList.add('shake');
       this.input.select();

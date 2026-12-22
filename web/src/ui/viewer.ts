@@ -28,12 +28,12 @@ export class Viewer {
   actionsFor: (item: MediaItem) => ViewerAction[] = () => [];
 
   constructor(parent: HTMLElement) {
-    this.prevBtn = h('button.icon-button.viewer-prev', { 'aria-label': 'Previous', onclick: () => this.step(-1) }, icon('left'));
-    this.nextBtn = h('button.icon-button.viewer-next', { 'aria-label': 'Next', onclick: () => this.step(1) }, icon('right'));
-    const close = h('button.icon-button.viewer-close', { 'aria-label': 'Close', onclick: () => this.close() }, icon('close'));
+    this.prevBtn = h('button.icon-button.viewer-prev', { 'aria-label': 'Précédent', onclick: () => this.step(-1) }, icon('left'));
+    this.nextBtn = h('button.icon-button.viewer-next', { 'aria-label': 'Suivant', onclick: () => this.step(1) }, icon('right'));
+    const close = h('button.icon-button.viewer-close', { 'aria-label': 'Fermer', onclick: () => this.close() }, icon('close'));
     this.el = h(
       'div.viewer',
-      { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Viewer', hidden: true },
+      { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Visionneuse', hidden: true },
       this.stage,
       this.prevBtn,
       this.nextBtn,
@@ -142,7 +142,7 @@ export class Viewer {
       h(
         'div.viewer-missing',
         {},
-        h('p', {}, "This file can't be shown in this browser. ", h('a', { href: `${item.originalUrl}?download` }, 'Download it')),
+        h('p', {}, 'Ce fichier ne peut pas être affiché dans ce navigateur. ', h('a', { href: `${item.originalUrl}?download` }, 'Le télécharger')),
         item.error ? h('p.viewer-error', {}, item.error) : null,
       ),
     );
@@ -157,7 +157,7 @@ export class Viewer {
     const place = placeName([item]);
     this.caption.textContent = place ? `${date} · ${place}` : date;
     this.actions.replaceChildren(
-      h('a.text-button', { href: `${item.originalUrl}?download`, download: item.name, title: 'Download original' }, icon('down'), 'save'),
+      h('a.text-button', { href: `${item.originalUrl}?download`, download: item.name, title: "Télécharger l'original" }, icon('down'), 'enregistrer'),
       ...this.actionsFor(item).map((a) => this.actionButton(a, item)),
     );
   }

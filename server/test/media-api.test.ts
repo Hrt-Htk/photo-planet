@@ -90,7 +90,7 @@ describe('media api', () => {
       lat: 34.6873,
       lon: 135.5262,
       locationSource: 'manual',
-      place: { city: 'Osaka', country: 'Japan' },
+      place: { city: 'Osaka', country: 'Japon' },
     });
 
     const bad = await app.inject({ method: 'PATCH', url: `/api/media/${id}`, payload: { lat: 120, lon: 0 } });
@@ -110,7 +110,7 @@ describe('media api', () => {
     expect(placed.statusCode).toBe(200);
     expect(placed.json().items).toHaveLength(2);
     for (const item of placed.json().items) {
-      expect(item).toMatchObject({ locationSource: 'manual', place: { city: 'Osaka', country: 'Japan' } });
+      expect(item).toMatchObject({ locationSource: 'manual', place: { city: 'Osaka', country: 'Japon' } });
     }
     const cleared = await app.inject({ method: 'PATCH', url: '/api/media', payload: { ids, lat: null, lon: null } });
     expect(cleared.json().items.every((i: { lat: unknown }) => i.lat === null)).toBe(true);
@@ -146,7 +146,7 @@ describe('media api', () => {
 
   it('searches places by name', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/places?q=osak' });
-    expect(res.json().places[0]).toMatchObject({ name: 'Osaka', country: 'Japan' });
+    expect(res.json().places[0]).toMatchObject({ name: 'Osaka', country: 'Japon' });
     expect((await app.inject({ method: 'GET', url: '/api/places?q=' })).statusCode).toBe(400);
   });
 

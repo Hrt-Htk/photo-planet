@@ -202,7 +202,7 @@ body.placing-mode .corner-buttons {
 }
 
 body.dropping::after {
-  content: 'drop to add';
+  content: 'déposer pour ajouter';
   position: fixed;
   inset: var(--gap);
   display: grid;

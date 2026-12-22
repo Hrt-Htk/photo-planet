@@ -17,6 +17,7 @@ export interface Config {
   sessionSecretIsRandom: boolean;
   planetTitle: string;
   maxUploadMb: number;
+  readOnlyMode: boolean;
   webDist: string;
   /** Set at image build time (the release tag), "dev" otherwise. */
   version: string;
@@ -31,6 +32,7 @@ export const config: Config = {
   sessionSecretIsRandom: !env.SESSION_SECRET,
   planetTitle: env.PLANET_TITLE?.trim() || 'Photo Planet',
   maxUploadMb: numberFrom(env.MAX_UPLOAD_MB, 500),
+  readOnlyMode: env.READ_ONLY_MODE?.trim().toLowerCase() === 'true',
   // Built frontend; served in production only (in dev, Vite serves it).
   webDist: path.resolve(env.WEB_DIST ?? fileURLToPath(new URL('../../web/dist', import.meta.url))),
   version: env.APP_VERSION || 'dev',

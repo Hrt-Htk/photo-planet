@@ -30,8 +30,9 @@ export class Gallery {
   /** Tray: delete the selected items (after a confirming second tap). */
   onDelete: ((items: MediaItem[]) => void) | null = null;
   private deleteButton: HTMLButtonElement;
-  private deleteLabel = document.createTextNode('delete');
+  private deleteLabel = document.createTextNode('supprimer');
   private deleteTimer: number | undefined;
+  readOnly = true;
   /** Tray select mode: ids of the chosen items, or null when not selecting. */
   private selected: Set<string> | null = null;
   private selectButton: HTMLButtonElement;
@@ -49,14 +50,14 @@ export class Gallery {
   private feedLimit = FEED_PAGE;
 
   constructor(parent: HTMLElement) {
-    const close = h('button.icon-button.gallery-close', { 'aria-label': 'Close', onclick: () => this.close() }, icon('close'));
-    this.selectButton = h('button.text-button.gallery-select', { hidden: true, onclick: () => this.toggleSelecting() }, 'select');
-    this.allButton = h('button.text-button', { onclick: () => this.selectAll() }, 'all');
+    const close = h('button.icon-button.gallery-close', { 'aria-label': 'Fermer', onclick: () => this.close() }, icon('close'));
+    this.selectButton = h('button.text-button.gallery-select', { hidden: true, onclick: () => this.toggleSelecting() }, 'sélectionner');
+    this.allButton = h('button.text-button', { onclick: () => this.selectAll() }, 'tout');
     this.placeButton = h(
       'button.text-button.gallery-place',
       { onclick: () => this.placeSelected() },
       icon('pin'),
-      'place',
+      'placer',
     );
     this.deleteButton = h('button.text-button.danger.gallery-delete', { onclick: () => this.deleteSelected() }, icon('trash'), this.deleteLabel);
     this.actions.append(
@@ -65,7 +66,7 @@ export class Gallery {
     );
     this.el = h(
       'aside.gallery',
-      { 'aria-label': 'Photos here', hidden: true },
+      { 'aria-label': 'Photos ici', hidden: true },
       h('header.gallery-head', {}, h('div', {}, this.title, this.sub), h('div.gallery-head-buttons', {}, this.selectButton, close)),
       this.grid,
       this.actions,
@@ -78,14 +79,14 @@ export class Gallery {
     this.keep = (i) => i.lat !== null;
     this.mode = 'place';
     this.show(items);
-    this.title.textContent = placeName(items) || 'Somewhere';
+    this.title.textContent = placeName(items) || 'Quelque part';
   }
 
   /** The unplaced tray: everything without a location. */
   openTray(all: MediaItem[]): void {
     this.keep = (i) => i.lat === null;
     this.mode = 'tray';
-    this.title.textContent = 'Unplaced';
+    this.title.textContent = 'Sans lieu';
     this.show(all.filter(this.keep));
   }
 
@@ -94,7 +95,7 @@ export class Gallery {
     this.keep = () => true;
     this.mode = 'feed';
     this.feedLimit = FEED_PAGE;
-    this.title.textContent = 'Uploads';
+    this.title.textContent = 'Envois';
     this.show(all);
   }
 
@@ -108,12 +109,12 @@ export class Gallery {
 
   private show(items: MediaItem[]) {
     this.selected = null;
-    this.selectButton.hidden = this.mode !== 'tray';
+    this.selectButton.hidden = this.readOnly || this.mode !== 'tray';
     this.ids = items.map((i) => i.id);
     this.isOpen = true;
     this.el.hidden = false;
     this.el.classList.toggle('tray', this.mode === 'tray');
-    this.el.setAttribute('aria-label', this.mode === 'feed' ? 'Uploads' : this.mode === 'tray' ? 'Unplaced' : 'Photos here');
+    this.el.setAttribute('aria-label', this.mode === 'feed' ? 'Envois' : this.mode === 'tray' ? 'Sans lieu' : 'Photos ici');
     this.render(items);
     this.grid.scrollTop = 0;
     requestAnimationFrame(() => this.el.classList.add('open'));
@@ -135,6 +136,7 @@ export class Gallery {
   // ---------------------------------------------------------------- tray selection
 
   private toggleSelecting() {
+    if (this.readOnly) return;
     this.selected = this.selected ? null : new Set();
     this.render(this.items);
   }
@@ -152,12 +154,12 @@ export class Gallery {
     this.onPlace?.(chosen);
   }
 
-  /** First tap arms ("delete 3?"), a second within 3s deletes. */
+  /** First tap arms ("supprimer 3 ?"), a second within 3s deletes. */
   private deleteSelected() {
     if (!this.selected?.size) return;
     if (!this.deleteButton.classList.contains('armed')) {
       this.deleteButton.classList.add('armed');
-      this.deleteLabel.textContent = `delete ${this.selected.size}?`;
+      this.deleteLabel.textContent = `supprimer ${this.selected.size} ?`;
       this.deleteTimer = window.setTimeout(() => this.disarmDelete(), 3000);
       return;
     }
@@ -169,7 +171,7 @@ export class Gallery {
   private disarmDelete() {
     clearTimeout(this.deleteTimer);
     this.deleteButton.classList.remove('armed');
-    this.deleteLabel.textContent = 'delete';
+    this.deleteLabel.textContent = 'supprimer';
   }
 
   private renderSelection() {
@@ -177,10 +179,10 @@ export class Gallery {
     const selecting = this.selected !== null;
     const n = this.selected?.size ?? 0;
     this.el.classList.toggle('selecting', selecting);
-    this.selectButton.textContent = selecting ? 'done' : 'select';
+    this.selectButton.textContent = selecting ? 'terminé' : 'sélectionner';
     this.actions.hidden = !selecting;
-    this.selectedCount.textContent = n ? `${n} selected` : 'Tap photos to choose';
-    this.allButton.textContent = n === this.items.length && n > 0 ? 'none' : 'all';
+    this.selectedCount.textContent = n ? `${n} ${n === 1 ? 'choisi' : 'choisis'}` : 'Touche pour choisir';
+    this.allButton.textContent = n === this.items.length && n > 0 ? 'aucun' : 'tout';
     this.placeButton.disabled = n === 0;
     this.deleteButton.disabled = n === 0;
   }
@@ -198,7 +200,9 @@ export class Gallery {
     if (this.mode === 'feed') return this.renderFeed(items);
     this.items = [...items].sort(byDate);
     this.sub.textContent = this.live
-      ? `${describeItems(this.items)} without a location. Open one to place it, or select several`
+      ? this.readOnly
+        ? `${describeItems(this.items)} sans lieu`
+        : `${describeItems(this.items)} sans lieu. Ouvre un élément pour le placer, ou sélectionne-en plusieurs`
       : describeItems(this.items);
     const groups = new Map<string | null, MediaItem[]>();
     for (const item of this.items) {
@@ -222,7 +226,7 @@ export class Gallery {
   /** Every upload, newest first, under the (local) day it was uploaded. */
   private renderFeed(items: MediaItem[]) {
     this.items = [...items].sort(byUploadNewest);
-    this.sub.textContent = this.items.length ? `${describeItems(this.items)} · newest first` : '';
+    this.sub.textContent = this.items.length ? `${describeItems(this.items)} · du plus récent au plus ancien` : '';
     const shown = this.items.slice(0, this.feedLimit);
     const groups = new Map<string, MediaItem[]>();
     for (const item of shown) {
@@ -233,14 +237,19 @@ export class Gallery {
     const totals = new Map<string, number>();
     for (const item of this.items) totals.set(uploadDayKey(item), (totals.get(uploadDayKey(item)) ?? 0) + 1);
     const frag = document.createDocumentFragment();
-    if (!this.items.length) frag.append(h('p.gallery-empty', {}, 'Nothing uploaded yet. Tap + to add photos'));
+    if (!this.items.length) {
+      frag.append(
+        h('p.gallery-empty', {}, this.readOnly ? 'Aucun envoi pour le moment.' : 'Aucun envoi pour le moment. Touche + pour ajouter des photos'),
+      );
+    }
     for (const [day, dayItems] of groups) {
-      frag.append(h('h3.gallery-day', {}, `${formatUploadDay(day)} · ${plural(totals.get(day) ?? dayItems.length, 'upload')}`));
+      frag.append(h('h3.gallery-day', {}, `${formatUploadDay(day)} · ${plural(totals.get(day) ?? dayItems.length, 'envoi')}`));
       const row = h('div.gallery-thumbs');
       for (const item of dayItems) row.append(this.thumb(item));
       frag.append(row);
     }
     if (this.items.length > shown.length) {
+      const remaining = this.items.length - shown.length;
       frag.append(
         h(
           'button.text-button.gallery-more',
@@ -250,7 +259,7 @@ export class Gallery {
               this.render(this.items);
             },
           },
-          `show more (${this.items.length - shown.length} older)`,
+          `voir plus (${remaining} plus ${remaining === 1 ? 'ancien' : 'anciens'})`,
         ),
       );
     }
@@ -260,7 +269,7 @@ export class Gallery {
 
   private thumb(item: MediaItem): HTMLElement {
     const index = this.items.indexOf(item);
-    const label = `${item.kind === 'video' ? 'Video' : 'Photo'} ${item.name}`;
+    const label = `${item.kind === 'video' ? 'Vidéo' : 'Photo'} ${item.name}`;
     const selected = this.selected?.has(item.id) ?? false;
     const btn = h(`button.thumb${selected ? '.selected' : ''}`, {
       'aria-label': label,

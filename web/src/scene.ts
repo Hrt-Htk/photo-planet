@@ -13,7 +13,7 @@ const CLOUD_SPEED = 0.8; // deg/s, relative to the ground
  * Deepest zoom, as a planet radius in art px (whatever the screen): enough
  * that places ~20km apart (Tokyo and Yokohama) get separate pins.
  */
-const MAX_RADIUS = 2600;
+const MAX_RADIUS = 4800;
 
 /** Owns the canvas and the frame loop: sky, planet and (later) pins. */
 export class Scene {
