@@ -94,6 +94,15 @@ export function readDecisions(dataDir: string): Decisions {
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Decisions) : {};
 }
 
+/** Media ids the game may use, written by `npm run people`. Without the file, every item may be used. */
+export const GAME_PEOPLE_FILE = 'game-people.json';
+
+export function readGamePeople(dataDir: string): Set<string> | null {
+  const file = path.join(dataDir, GAME_PEOPLE_FILE);
+  if (!existsSync(file)) return null;
+  return new Set((JSON.parse(readFileSync(file, 'utf8')) as { ids: string[] }).ids);
+}
+
 export function writeJsonAtomic(file: string, value: unknown): void {
   const tmp = `${file}.part.${process.pid}`;
   try {
@@ -984,6 +993,8 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     : { eventMap: new Map<string, EventPlaceEntry>(), invalidCount: 0 };
 
   const decisions = readDecisions(opts.storage.root);
+  const people = readGamePeople(opts.storage.root);
+  const keptOut = (id: string) => decisions[id] === 'exclude' || (people !== null && !people.has(id));
   const { photos: ownPhotos } = readNotes(opts.storage.root);
   const csvRows = parseManifestCsv(await readFile(opts.manifestPath, 'utf8'));
   const candidates: ManifestRow[] = [];
@@ -1056,7 +1067,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
         if (thumbOk && dispOk) {
           const { eventKey, eventName } = extractEventInfo(r.old_path, r.new_path);
           const ev = eventMap.get(eventKey);
-          const excluded = isUnsortedDateExcluded(r.new_path, ev?.year) || decisions[existing.id] === 'exclude';
+          const excluded = isUnsortedDateExcluded(r.new_path, ev?.year) || keptOut(existing.id);
           const noDateFolder = isUnsortedNoDate(r.new_path);
           const exifLoc =
             existing.location_source === 'exif' && existing.lat !== null && existing.lon !== null
@@ -1127,7 +1138,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     const ext = path.posix.extname(rel).toLowerCase();
     const { eventKey, eventName } = extractEventInfo(row.old_path, row.new_path);
     const ev = eventMap.get(eventKey);
-    const excluded = isUnsortedDateExcluded(row.new_path, ev?.year) || decisions[id] === 'exclude';
+    const excluded = isUnsortedDateExcluded(row.new_path, ev?.year) || keptOut(id);
     const noDateFolder = isUnsortedNoDate(row.new_path);
 
     try {
