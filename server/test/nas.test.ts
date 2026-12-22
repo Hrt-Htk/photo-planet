@@ -1,12 +1,12 @@
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDb } from '../src/db.js';
-import { extractEvents, importNas } from '../src/media/nas.js';
+import { extractEvents, importNas, parseCliArgs, resolveTakenAt } from '../src/media/nas.js';
 import { InvalidExternalPathError, resolveMediaRootPath, Storage } from '../src/storage.js';
 import { testApp, type TestApp } from './helpers.js';
 
@@ -601,4 +601,212 @@ describe('extractEvents and importNas', () => {
       chmodSync(mediaRoot, 0o755);
     }
   }, 30_000);
+
+  it('continues past missing/escaping pre-scan rows, validates event-places coords, dedupes manifest, cleans .part, and preserves ready rows on failure', async () => {
+    const mediaRoot = makeTemp('pp-resilience-nas-');
+    const outside = makeTemp('pp-resilience-outside-');
+    const dataDir = makeTemp('pp-resilience-data-');
+
+    mkdirSync(path.join(mediaRoot, 'Photos/2018/01/01'), { recursive: true });
+    mkdirSync(path.join(mediaRoot, 'Unsorted/No-date/Photos'), { recursive: true });
+    writeFileSync(path.join(outside, 'secret.jpg'), readFileSync(path.join(fixtures, 'photo-lisbon.jpg')));
+    symlinkSync(path.join(outside, 'secret.jpg'), path.join(mediaRoot, 'Photos/2018/01/01/escape.jpg'));
+
+    // Valid photo with date-only CSV + duplicate row + NaN CSV size.
+    writeFileSync(path.join(mediaRoot, 'Photos/2018/01/01/good.jpg'), readFileSync(path.join(fixtures, 'photo-no-gps.jpg')));
+    // Photo with EXIF DateTimeOriginal under Unsorted/No-date and empty CSV date -> must get taken_at = null.
+    writeFileSync(path.join(mediaRoot, 'Unsorted/No-date/Photos/nodate.jpg'), readFileSync(path.join(fixtures, 'photo-lisbon.jpg')));
+    // Corrupt file that fails sharp conversion -> must clean up *.part files.
+    writeFileSync(path.join(mediaRoot, 'Photos/2018/01/01/corrupt.jpg'), Buffer.from('not-a-jpeg'));
+
+    const manifestPath = path.join(mediaRoot, 'manifest-images-2026-01-01.csv');
+    writeFileSync(
+      manifestPath,
+      [
+        'old_path,new_path,date_taken,date_source,kind,size,flag',
+        'Root/2018/2018_01_Missing/missing.jpg,Root/Photos/2018/01/01/missing.jpg,2018-01-01,meta:DateTimeOriginal,photo,100,',
+        'Root/2018/2018_01_Escape/escape.jpg,Root/Photos/2018/01/01/escape.jpg,2018-01-01,meta:DateTimeOriginal,photo,100,',
+        'Root/2018/2018_01_Trav/x.jpg,Root/../../etc/passwd,2018-01-01,meta:DateTimeOriginal,photo,100,',
+        'Root/2018/2018_01_Good/good.jpg,Root/Photos/2018/01/01/good.jpg,2018-01-01,fix:folder-name,photo,not-a-number,',
+        'Root/2018/2018_01_Good/good.jpg,Root/Photos/2018/01/01/good.jpg,2018-01-01,fix:folder-name,photo,not-a-number,',
+        'Root/2015/2015_01_NoDate/nodate.jpg,Root/Unsorted/No-date/Photos/nodate.jpg,,none,photo,0,',
+        'Root/2018/2018_01_Bad/corrupt.jpg,Root/Photos/2018/01/01/corrupt.jpg,2018-01-01,meta:DateTimeOriginal,photo,10,',
+      ].join('\n'),
+    );
+
+    const eventPlacesPath = path.join(dataDir, 'event-places.json');
+    writeFileSync(
+      eventPlacesPath,
+      JSON.stringify({
+        events: [
+          { eventKey: '2018/2018_01_Good', eventName: 'Good Event', lat: '45.764', lon: '4.8357', city: 'Lyon', country: 'France' },
+          { eventKey: '2018/2018_01_MissingLon', eventName: 'Missing Lon', lat: 45.764 },
+          { eventKey: '2018/2018_01_OutOfRange', eventName: 'Out of Range', lat: 95, lon: 200 },
+          { eventKey: '2018/2018_01_ZeroZero', eventName: 'Zero Zero', lat: 0, lon: 0 },
+          { eventKey: '2015/2015_01_NoDate', eventName: 'Valid Place', lat: 48.8566, lon: 2.3522, city: 'Paris', country: 'France', isHome: false, gameEligible: false },
+        ],
+      }),
+    );
+
+    const storage = new Storage(dataDir);
+    storage.init();
+    const db = openDb(storage.dbFile);
+    expect(db.pragma('busy_timeout', { simple: true })).toBe(5000);
+
+    try {
+      const logs: string[] = [];
+      const res = await importNas({
+        mediaRoot,
+        storage,
+        db,
+        manifestPath,
+        eventPlacesPath,
+        log: (m) => logs.push(m),
+      });
+
+      // 3 pre-scan failures (missing, escaping symlink, traversal) + 1 corrupt conversion = 4 failed; 2 valid imported (duplicate good.jpg deduped).
+      expect(res).toMatchObject({
+        totalMatching: 6,
+        imported: 2,
+        failed: 4,
+        invalidEventEntries: 4,
+      });
+      expect(logs.some((l) => l.includes('4 invalid coordinate entries ignored'))).toBe(true);
+      expect(logs.filter((l) => l.startsWith('[fail]')).length).toBe(4);
+
+      const good = db.prepare("SELECT * FROM media WHERE original_name = 'good.jpg'").get() as Record<string, unknown>;
+      expect(good).toMatchObject({
+        status: 'ready',
+        taken_at: '2018-01-01',
+        lat: null,
+        lon: null,
+        location_source: null,
+      });
+      expect((good.size as number) > 0).toBe(true);
+
+      const nodate = db.prepare("SELECT * FROM media WHERE original_name = 'nodate.jpg'").get() as Record<string, unknown>;
+      expect(nodate).toMatchObject({
+        status: 'ready',
+        taken_at: null,
+        taken_subsec: null,
+        game_eligible: 0,
+      });
+
+      // No leftover *.part files anywhere under corrupt derived dir.
+      const corrupt = db.prepare("SELECT * FROM media WHERE original_name = 'corrupt.jpg'").get() as Record<string, unknown>;
+      expect(corrupt.status).toBe('failed');
+      const corruptDir = storage.derivedDirFor(corrupt.id as string);
+      if (existsSync(corruptDir)) {
+        expect(readdirSync(corruptDir).filter((f) => f.endsWith('.part'))).toEqual([]);
+      }
+
+      // --resume updates taken_at when CSV date_taken changes without re-converting.
+      writeFileSync(
+        manifestPath,
+        readFileSync(manifestPath, 'utf8').replace(
+          'Root/2018/2018_01_Good/good.jpg,Root/Photos/2018/01/01/good.jpg,2018-01-01,',
+          'Root/2018/2018_01_Good/good.jpg,Root/Photos/2018/01/01/good.jpg,2019-03-04,',
+        ),
+      );
+      const resResume = await importNas({
+        mediaRoot,
+        storage,
+        db,
+        manifestPath,
+        eventPlacesPath,
+        resume: true,
+      });
+      expect(resResume.updatedMetadata).toBe(1);
+      const goodAfter = db.prepare("SELECT taken_at FROM media WHERE id = ?").get(good.id) as { taken_at: string };
+      expect(goodAfter.taken_at).toBe('2019-03-04');
+
+      // Failure on a non-resume re-run must not wipe an existing ready row.
+      writeFileSync(path.join(mediaRoot, 'Photos/2018/01/01/good.jpg'), Buffer.from('broken-now'));
+      const resReimport = await importNas({
+        mediaRoot,
+        storage,
+        db,
+        manifestPath,
+        eventPlacesPath,
+      });
+      expect(resReimport.failed).toBeGreaterThanOrEqual(1);
+      const goodKept = db.prepare('SELECT status, thumb_path, display_path FROM media WHERE id = ?').get(good.id) as Record<string, unknown>;
+      expect(goodKept.status).toBe('ready');
+      expect(goodKept.thumb_path).toBeTruthy();
+      expect(goodKept.display_path).toBeTruthy();
+    } finally {
+      db.close();
+    }
+  });
+
+  it.skipIf(!hasFfmpeg)('preserves aspect ratio on anamorphic video and strips chapters', async () => {
+    const mediaRoot = makeTemp('pp-anamorphic-nas-');
+    const dataDir = makeTemp('pp-anamorphic-data-');
+    mkdirSync(path.join(mediaRoot, 'Videos/2010/01/01'), { recursive: true });
+    const srcVid = path.join(mediaRoot, 'Videos/2010/01/01/wide.mp4');
+    execFileSync(
+      'ffmpeg',
+      ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=720x576:rate=5:duration=1', '-vf', 'setsar=64/45', '-c:v', 'libx264', srcVid],
+      { stdio: 'pipe' },
+    );
+    const manifestPath = path.join(mediaRoot, 'manifest-images-2026-01-01.csv');
+    writeFileSync(
+      manifestPath,
+      'old_path,new_path,date_taken,date_source,kind,size,flag\nRoot/2010/2010_01_Wide/wide.mp4,Root/Videos/2010/01/01/wide.mp4,2010-01-01,meta:CreateDate,video,0,\n',
+    );
+    const storage = new Storage(dataDir);
+    storage.init();
+    const db = openDb(storage.dbFile);
+    try {
+      const res = await importNas({ mediaRoot, storage, db, manifestPath });
+      expect(res.imported).toBe(1);
+      const row = db.prepare('SELECT display_path FROM media').get() as { display_path: string };
+      const probe = JSON.parse(
+        execFileSync(
+          'ffprobe',
+          ['-v', 'quiet', '-print_format', 'json', '-show_chapters', '-show_streams', storage.abs(row.display_path)],
+          { encoding: 'utf8' },
+        ),
+      ) as { chapters: unknown[]; streams: { width: number; height: number; sample_aspect_ratio: string }[] };
+      expect(probe.streams[0]).toMatchObject({ width: 1024, height: 576, sample_aspect_ratio: '1:1' });
+      expect(probe.chapters).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('validates resolveTakenAt date-only and Unsorted/No-date rules, plus CLI arg parsing', () => {
+    expect(resolveTakenAt('2015-07-14', null, null)).toEqual({ takenAt: '2015-07-14', takenSubsec: null });
+    expect(resolveTakenAt('2015-07-14', '2015-07-14T18:30:00+01:00', '123')).toEqual({
+      takenAt: '2015-07-14T18:30:00+01:00',
+      takenSubsec: '123',
+    });
+    expect(resolveTakenAt('', '2015-07-14T18:30:00', '123', { noExifFallback: true })).toEqual({
+      takenAt: null,
+      takenSubsec: null,
+    });
+
+    expect(parseCliArgs(['--limit=5', '--kind=photo', '--resume'], { valueFlags: ['--limit', '--kind'], booleanFlags: ['--resume'] })).toEqual({
+      values: { '--limit': '5', '--kind': 'photo' },
+      flags: new Set(['--resume']),
+    });
+    expect(() => parseCliArgs(['--unknown'], { valueFlags: ['--limit'] })).toThrow(/unknown option/);
+    expect(() => parseCliArgs(['--limit'], { valueFlags: ['--limit'] })).toThrow(/missing value/);
+    expect(() => parseCliArgs(['--limit='], { valueFlags: ['--limit'] })).toThrow(/missing value/);
+    expect(() => parseCliArgs(['--resume=1'], { valueFlags: ['--limit'], booleanFlags: ['--resume'] })).toThrow(/does not take a value/);
+
+    const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const badImport = spawnSync('npx', ['tsx', 'scripts/import-nas.ts', '--bogus'], {
+      cwd: serverRoot,
+      env: { ...process.env, MEDIA_ROOT: serverRoot },
+      encoding: 'utf8',
+    });
+    expect(badImport.status).not.toBe(0);
+    const missingExtract = spawnSync('npx', ['tsx', 'scripts/extract-events.ts', '--manifest'], {
+      cwd: serverRoot,
+      env: { ...process.env, MEDIA_ROOT: serverRoot },
+      encoding: 'utf8',
+    });
+    expect(missingExtract.status).not.toBe(0);
+  });
 });

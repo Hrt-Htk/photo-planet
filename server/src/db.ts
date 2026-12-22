@@ -12,6 +12,7 @@ const migrationsDir = fileURLToPath(new URL('../migrations', import.meta.url));
 export function openDb(file: string): DB {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
+  db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   migrate(db);
   return db;

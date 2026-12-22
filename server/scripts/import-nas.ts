@@ -2,16 +2,18 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { config } from '../src/config.js';
 import { openDb } from '../src/db.js';
-import { findManifestCsv, importNas } from '../src/media/nas.js';
+import { findManifestCsv, importNas, parseCliArgs } from '../src/media/nas.js';
 import { Storage } from '../src/storage.js';
 
-function argValue(flag: string): string | undefined {
-  const idx = process.argv.indexOf(flag);
-  return idx !== -1 ? process.argv[idx + 1] : undefined;
-}
-
-function hasFlag(flag: string): boolean {
-  return process.argv.includes(flag);
+let parsed: ReturnType<typeof parseCliArgs>;
+try {
+  parsed = parseCliArgs(process.argv.slice(2), {
+    valueFlags: ['--limit', '--kind', '--manifest', '--events'],
+    booleanFlags: ['--resume'],
+  });
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
 }
 
 if (!config.mediaRoot) {
@@ -19,23 +21,23 @@ if (!config.mediaRoot) {
   process.exit(1);
 }
 
-const limitRaw = argValue('--limit');
+const limitRaw = parsed.values['--limit'];
 const limit = limitRaw !== undefined ? Number(limitRaw) : undefined;
 if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
   console.error('--limit must be a positive integer');
   process.exit(1);
 }
 
-const kindRaw = argValue('--kind') ?? 'all';
+const kindRaw = parsed.values['--kind'] ?? 'all';
 if (kindRaw !== 'photo' && kindRaw !== 'video' && kindRaw !== 'all') {
   console.error('--kind must be photo, video, or all');
   process.exit(1);
 }
 
-const resume = hasFlag('--resume');
-const manifestPath = findManifestCsv(config.mediaRoot, argValue('--manifest') ?? process.env.MANIFEST_CSV);
+const resume = parsed.flags.has('--resume');
+const manifestPath = findManifestCsv(config.mediaRoot, parsed.values['--manifest'] ?? process.env.MANIFEST_CSV);
 const defaultEvents = path.join(config.dataDir, 'event-places.json');
-const eventPlacesPath = argValue('--events') ?? (existsSync(defaultEvents) ? defaultEvents : undefined);
+const eventPlacesPath = parsed.values['--events'] ?? (existsSync(defaultEvents) ? defaultEvents : undefined);
 
 const storage = new Storage(config.dataDir);
 storage.init();

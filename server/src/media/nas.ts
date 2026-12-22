@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readdirSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import exifr from 'exifr';
@@ -7,13 +7,13 @@ import sharp from 'sharp';
 import type { DB } from '../db.js';
 import { run } from '../exec.js';
 import { normalizeName, type PlaceMatch, Places } from '../geo/places.js';
-import { resolveMediaRootPath, type Storage } from '../storage.js';
+import { InvalidExternalPathError, resolveMediaRootPath, type Storage } from '../storage.js';
 import { THUMB_SIZE } from './derive.js';
 import { findExifBlock } from './exif-blocks.js';
 import { heifToJpeg } from './heif.js';
 import { ffprobe, metadataFromProbe, parseExifDate, validLatLon, videoMetadata, type Metadata } from './metadata.js';
 import { MediaRepo } from './repo.js';
-import type { Kind, LocationSource } from './types.js';
+import type { Kind, LocationSource, MediaRow } from './types.js';
 
 export const DISPLAY_PHOTO_SIZE = 1600;
 const PHOTO_CONCURRENCY = 4;
@@ -117,16 +117,53 @@ export function parseCsv(text: string): Record<string, string>[] {
   return out;
 }
 
+export function parseCliArgs(
+  argv: readonly string[],
+  spec: { valueFlags: readonly string[]; booleanFlags?: readonly string[] },
+): { values: Record<string, string>; flags: Set<string> } {
+  const valueSet = new Set(spec.valueFlags);
+  const boolSet = new Set(spec.booleanFlags ?? []);
+  const values: Record<string, string> = {};
+  const flags = new Set<string>();
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!arg.startsWith('--')) throw new Error(`unexpected argument: ${arg}`);
+    const eq = arg.indexOf('=');
+    if (eq !== -1) {
+      const name = arg.slice(0, eq);
+      const val = arg.slice(eq + 1);
+      if (boolSet.has(name)) throw new Error(`${name} does not take a value`);
+      if (!valueSet.has(name)) throw new Error(`unknown option: ${name}`);
+      if (val === '') throw new Error(`missing value for ${name}`);
+      values[name] = val;
+    } else if (boolSet.has(arg)) {
+      flags.add(arg);
+    } else if (valueSet.has(arg)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) throw new Error(`missing value for ${arg}`);
+      values[arg] = next;
+      i++;
+    } else {
+      throw new Error(`unknown option: ${arg}`);
+    }
+  }
+  return { values, flags };
+}
+
 export function parseManifestCsv(text: string): ManifestRow[] {
-  return parseCsv(text).map((r) => ({
-    old_path: r.old_path ?? '',
-    new_path: r.new_path ?? '',
-    date_taken: r.date_taken ?? '',
-    date_source: r.date_source ?? '',
-    kind: r.kind ?? '',
-    size: Number(r.size ?? 0),
-    flag: r.flag ?? '',
-  }));
+  return parseCsv(text).map((r) => {
+    const parsedSize = Number(r.size);
+    return {
+      old_path: r.old_path ?? '',
+      new_path: r.new_path ?? '',
+      date_taken: r.date_taken ?? '',
+      date_source: r.date_source ?? '',
+      kind: r.kind ?? '',
+      size: Number.isFinite(parsedSize) && parsedSize > 0 ? Math.trunc(parsedSize) : 0,
+      flag: r.flag ?? '',
+    };
+  });
 }
 
 export function findManifestCsv(mediaRoot: string, explicit?: string): string {
@@ -143,6 +180,14 @@ export function findManifestCsv(mediaRoot: string, explicit?: string): string {
 // ---------------------------------------------------------------- path & event helpers
 
 const TECH_DIR_RE = /^(dcim|\d{3}[a-z0-9_]+|jpg|jpeg|png|raw|mov|mp4|avi|video|videos|film|films|photos?|images?|originals?|selected?|best|export|edits?|part\d*|cd\d*|dvd\d*)$/i;
+
+export function isUnsortedNoDate(newPath: string): boolean {
+  const segs = newPath.replace(/\\/g, '/').split('/').map((s) => s.toLowerCase());
+  for (let i = 0; i < segs.length - 1; i++) {
+    if (segs[i] === 'unsorted' && segs[i + 1] === 'no-date') return true;
+  }
+  return false;
+}
 
 export function isUnsortedDateExcluded(newPath: string): boolean {
   const segs = newPath.replace(/\\/g, '/').split('/').map((s) => s.toLowerCase());
@@ -343,8 +388,12 @@ export async function extractEvents(opts: {
   >();
 
   let totalFiles = 0;
+  const seenPaths = new Set<string>();
   for (const r of rows) {
     if (isVideoTsOrSkippedExt(r.new_path, r.kind)) continue;
+    const normPath = r.new_path.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (seenPaths.has(normPath)) continue;
+    seenPaths.add(normPath);
     totalFiles++;
     const { eventKey, eventName } = extractEventInfo(r.old_path, r.new_path);
     const yearMatch = /^(\d{4})/.exec(r.date_taken);
@@ -424,7 +473,14 @@ export async function extractEvents(opts: {
   };
 
   await mkdir(path.dirname(opts.outFile), { recursive: true });
-  await writeFile(opts.outFile, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const tmpOut = `${opts.outFile}.part.${process.pid}`;
+  try {
+    await writeFile(tmpOut, JSON.stringify(result, null, 2) + '\n', 'utf8');
+    await rename(tmpOut, opts.outFile);
+  } catch (err) {
+    await rm(tmpOut, { force: true });
+    throw err;
+  }
   return result;
 }
 
@@ -462,25 +518,28 @@ export function deterministicNasId(relPath: string): string {
 }
 
 /**
- * Date precedence: use CSV `date_taken`, preserving EXIF/QuickTime `HH:MM:SS`
- * (and any timezone offset) when calendar dates agree.
+ * Date precedence: use CSV `date_taken` (full timestamp or YYYY-MM-DD),
+ * preserving EXIF/QuickTime `HH:MM:SS` (and any timezone offset) when calendar
+ * dates agree. Rows under `Unsorted/No-date` with an empty CSV date never
+ * fall back to EXIF dates.
  */
 export function resolveTakenAt(
   csvDateTaken: string,
   metaTakenAt: string | null,
   metaSubsec: string | null,
+  opts: { noExifFallback?: boolean } = {},
 ): { takenAt: string | null; takenSubsec: string | null } {
   const trimmed = csvDateTaken.trim();
   if (trimmed) {
-    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(trimmed);
+    const m = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}))?/.exec(trimmed);
     if (m) {
-      const csvIso = `${m[1]}T${m[2]}`;
       if (metaTakenAt && metaTakenAt.slice(0, 10) === m[1]) {
         return { takenAt: metaTakenAt, takenSubsec: metaSubsec };
       }
-      return { takenAt: csvIso, takenSubsec: null };
+      return { takenAt: m[2] ? `${m[1]}T${m[2]}` : m[1]!, takenSubsec: null };
     }
   }
+  if (opts.noExifFallback) return { takenAt: null, takenSubsec: null };
   return { takenAt: metaTakenAt, takenSubsec: metaTakenAt ? metaSubsec : null };
 }
 
@@ -596,6 +655,13 @@ async function processNasPhoto(
   await mkdir(dir, { recursive: true });
   let source = absInput;
   const temps: string[] = [];
+  const thumbRel = storage.derivedRel(id, 'thumb.webp');
+  const thumbAbs = storage.abs(thumbRel);
+  const thumbPart = `${thumbAbs}.part`;
+  const displayRel = storage.derivedRel(id, 'display.webp');
+  const displayAbs = storage.abs(displayRel);
+  const displayPart = `${displayAbs}.part`;
+  temps.push(thumbPart, displayPart);
 
   try {
     if (ext === '.heic' || ext === '.heif') {
@@ -615,9 +681,6 @@ async function processNasPhoto(
     const width = (swap ? meta.height : meta.width) ?? null;
     const height = (swap ? meta.width : meta.height) ?? null;
 
-    const thumbRel = storage.derivedRel(id, 'thumb.webp');
-    const thumbAbs = storage.abs(thumbRel);
-    const thumbPart = `${thumbAbs}.part`;
     await sharp(source, { failOn: 'none' })
       .rotate()
       .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'inside', withoutEnlargement: true })
@@ -625,9 +688,6 @@ async function processNasPhoto(
       .toFile(thumbPart);
     await rename(thumbPart, thumbAbs);
 
-    const displayRel = storage.derivedRel(id, 'display.webp');
-    const displayAbs = storage.abs(displayRel);
-    const displayPart = `${displayAbs}.part`;
     await sharp(source, { failOn: 'none' })
       .rotate()
       .resize(DISPLAY_PHOTO_SIZE, DISPLAY_PHOTO_SIZE, { fit: 'inside', withoutEnlargement: true })
@@ -653,41 +713,44 @@ async function processNasVideo(
   const at = durationHint && durationHint > 0 ? Math.min(1, durationHint / 2) : 0;
   const poster = path.join(dir, 'poster.jpg');
   const thumbRel = storage.derivedRel(id, 'thumb.webp');
+  const thumbAbs = storage.abs(thumbRel);
+  const thumbPart = `${thumbAbs}.part`;
+  const displayRel = storage.derivedRel(id, 'display.mp4');
+  const displayAbs = storage.abs(displayRel);
+  const displayPart = `${displayAbs}.part`;
   try {
     await run('ffmpeg', ['-v', 'error', '-y', '-ss', at.toFixed(2), '-i', absInput, '-frames:v', '1', '-q:v', '3', poster], {
       timeoutMs: 120_000,
     }).catch(() =>
       run('ffmpeg', ['-v', 'error', '-y', '-i', absInput, '-frames:v', '1', '-q:v', '3', poster], { timeoutMs: 120_000 }),
     );
-    const thumbAbs = storage.abs(thumbRel);
-    const thumbPart = `${thumbAbs}.part`;
     await sharp(poster)
       .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 78 })
       .toFile(thumbPart);
     await rename(thumbPart, thumbAbs);
+
+    await run(
+      'ffmpeg',
+      [
+        '-v', 'error', '-y', '-i', absInput,
+        '-map', '0:v:0', '-map', '0:a:0?',
+        '-vf',
+        "scale=w='trunc(iw*if(gt(sar,0),sar,1)/2)*2':h=ih,setsar=1,scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,format=yuv420p",
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-maxrate', '3.5M', '-bufsize', '7M',
+        '-profile:v', 'high', '-level:v', '4.1', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k',
+        '-map_metadata', '-1', '-map_chapters', '-1', '-movflags', '+faststart',
+        '-f', 'mp4', displayPart,
+      ],
+      { timeoutMs: 10 * 60_000 },
+    );
+    await rename(displayPart, displayAbs);
   } finally {
     await rm(poster, { force: true });
+    await rm(thumbPart, { force: true });
+    await rm(displayPart, { force: true });
   }
-
-  const displayRel = storage.derivedRel(id, 'display.mp4');
-  const displayAbs = storage.abs(displayRel);
-  const displayPart = `${displayAbs}.part`;
-  await run(
-    'ffmpeg',
-    [
-      '-v', 'error', '-y', '-i', absInput,
-      '-map', '0:v:0', '-map', '0:a:0?',
-      '-vf', "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,setsar=1,format=yuv420p",
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-maxrate', '3.5M', '-bufsize', '7M',
-      '-profile:v', 'high', '-level:v', '4.1', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k',
-      '-map_metadata', '-1', '-movflags', '+faststart',
-      '-f', 'mp4', displayPart,
-    ],
-    { timeoutMs: 10 * 60_000 },
-  );
-  await rename(displayPart, displayAbs);
   return { thumbRel, displayRel };
 }
 
@@ -711,8 +774,85 @@ export interface ImportNasSummary {
   updatedMetadata: number;
   skippedUnsupported: number;
   failed: number;
+  invalidEventEntries: number;
   photosImported: number;
   videosImported: number;
+}
+
+function loadEventPlaces(
+  filePath: string,
+  log: (msg: string) => void,
+): { eventMap: Map<string, EventPlaceEntry>; invalidCount: number } {
+  const eventMap = new Map<string, EventPlaceEntry>();
+  if (!existsSync(filePath)) return { eventMap, invalidCount: 0 };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    log(`[warn] event-places.json: invalid JSON ignored (${(err as Error).message})`);
+    return { eventMap, invalidCount: 1 };
+  }
+
+  const events = (parsed as { events?: unknown } | null)?.events;
+  if (!Array.isArray(events)) {
+    log('[warn] event-places.json: missing events array, ignoring file');
+    return { eventMap, invalidCount: 1 };
+  }
+
+  let invalidCount = 0;
+  const reasons = { missing: 0, nonNumeric: 0, outOfRange: 0, zeroZero: 0, badKey: 0 };
+
+  for (const item of events) {
+    if (!item || typeof item !== 'object') {
+      invalidCount++;
+      reasons.badKey++;
+      continue;
+    }
+    const raw = item as Record<string, unknown>;
+    if (typeof raw.eventKey !== 'string' || !raw.eventKey.trim()) {
+      invalidCount++;
+      reasons.badKey++;
+      continue;
+    }
+    const ev = item as EventPlaceEntry;
+    const hasLat = Object.prototype.hasOwnProperty.call(raw, 'lat') && raw.lat !== undefined;
+    const hasLon = Object.prototype.hasOwnProperty.call(raw, 'lon') && raw.lon !== undefined;
+
+    if (!hasLat || !hasLon) {
+      invalidCount++;
+      reasons.missing++;
+      eventMap.set(ev.eventKey, { ...ev, lat: null, lon: null });
+      continue;
+    }
+    if (raw.lat === null && raw.lon === null) {
+      eventMap.set(ev.eventKey, ev);
+      continue;
+    }
+    if (raw.lat === null || raw.lon === null) {
+      invalidCount++;
+      reasons.missing++;
+      eventMap.set(ev.eventKey, { ...ev, lat: null, lon: null });
+      continue;
+    }
+    if (!validLatLon(raw.lat, raw.lon)) {
+      invalidCount++;
+      if (typeof raw.lat !== 'number' || typeof raw.lon !== 'number') reasons.nonNumeric++;
+      else if (raw.lat === 0 && raw.lon === 0) reasons.zeroZero++;
+      else reasons.outOfRange++;
+      eventMap.set(ev.eventKey, { ...ev, lat: null, lon: null });
+      continue;
+    }
+    eventMap.set(ev.eventKey, ev);
+  }
+
+  if (invalidCount > 0) {
+    log(
+      `[warn] event-places.json: ${invalidCount} invalid coordinate entries ignored` +
+        ` (missing=${reasons.missing}, nonNumeric=${reasons.nonNumeric}, outOfRange=${reasons.outOfRange}, zeroZero=${reasons.zeroZero}, badKey=${reasons.badKey})`,
+    );
+  }
+  return { eventMap, invalidCount };
 }
 
 function resolveEventMetadata(params: {
@@ -794,14 +934,13 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
   const kindFilter = opts.kind ?? 'all';
   const log = opts.log ?? (() => {});
 
-  const eventMap = new Map<string, EventPlaceEntry>();
-  if (opts.eventPlacesPath && existsSync(opts.eventPlacesPath)) {
-    const raw = JSON.parse(await readFile(opts.eventPlacesPath, 'utf8')) as EventPlacesFile | { events?: EventPlaceEntry[] };
-    for (const ev of raw.events ?? []) eventMap.set(ev.eventKey, ev);
-  }
+  const { eventMap, invalidCount: invalidEventEntries } = opts.eventPlacesPath
+    ? loadEventPlaces(opts.eventPlacesPath, log)
+    : { eventMap: new Map<string, EventPlaceEntry>(), invalidCount: 0 };
 
   const csvRows = parseManifestCsv(await readFile(opts.manifestPath, 'utf8'));
   const candidates: ManifestRow[] = [];
+  const seenCsvPaths = new Set<string>();
   let skippedUnsupported = 0;
 
   for (const r of csvRows) {
@@ -810,6 +949,9 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
       continue;
     }
     if (kindFilter !== 'all' && r.kind !== kindFilter) continue;
+    const normCsv = r.new_path.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (seenCsvPaths.has(normCsv)) continue;
+    seenCsvPaths.add(normCsv);
     candidates.push(r);
   }
 
@@ -820,6 +962,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     updatedMetadata: 0,
     skippedUnsupported,
     failed: 0,
+    invalidEventEntries,
     photosImported: 0,
     videosImported: 0,
   };
@@ -831,10 +974,13 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     abs: string;
     id: string;
     size: number;
+    existing: MediaRow | undefined;
   };
   const toProcess: Prepared[] = [];
+  const seenRel = new Set<string>();
 
-  for (const r of candidates) {
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const r = candidates[idx]!;
     if (opts.limit !== undefined && toProcess.length >= opts.limit) break;
     const kind = r.kind as Kind;
 
@@ -842,68 +988,98 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
     let resolved: { rel: string; abs: string } | undefined;
     let size = r.size;
 
-    if (!existing) {
-      resolved = await resolveRelativeCsvPath(opts.mediaRoot, r.new_path);
-      if (size <= 0) size = (await stat(resolved.abs)).size;
-      existing = repo.findByOriginalPath(resolved.rel, 'nas');
-    }
-
-    if (opts.resume && existing && existing.size === size && existing.status === 'ready') {
-      const thumbOk = await nonEmptyFile(existing.thumb_path ? opts.storage.abs(existing.thumb_path) : null);
-      const dispOk = await nonEmptyFile(existing.display_path ? opts.storage.abs(existing.display_path) : null);
-      if (thumbOk && dispOk) {
-        const { eventKey, eventName } = extractEventInfo(r.old_path, r.new_path);
-        const ev = eventMap.get(eventKey);
-        const excluded = isUnsortedDateExcluded(r.new_path);
-        const exifLoc =
-          existing.location_source === 'exif' && existing.lat !== null && existing.lon !== null
-            ? {
-                lat: existing.lat,
-                lon: existing.lon,
-                placeCity: existing.place_city,
-                placeCountry: existing.place_country,
-              }
-            : null;
-        const next = resolveEventMetadata({
-          exifLoc,
-          ev,
-          fallbackEventName: eventName,
-          eventKey,
-          excluded,
-          places,
-        });
-        const changed = (Object.keys(next) as (keyof typeof next)[]).some((k) => existing[k] !== next[k]);
-        if (changed) {
-          repo.update(existing.id, next);
-          summary.updatedMetadata++;
-        }
-        summary.skippedExisting++;
-        continue;
+    try {
+      if (!existing) {
+        resolved = await resolveRelativeCsvPath(opts.mediaRoot, r.new_path);
+        if (size <= 0) size = (await stat(resolved.abs)).size;
+        existing = repo.findByOriginalPath(resolved.rel, 'nas');
       }
-    }
 
-    if (!resolved) {
-      resolved = await resolveRelativeCsvPath(opts.mediaRoot, r.new_path);
-      if (size <= 0) size = (await stat(resolved.abs)).size;
-    }
+      if (existing) {
+        if (seenRel.has(existing.original_path)) continue;
+        seenRel.add(existing.original_path);
+      } else if (resolved) {
+        if (seenRel.has(resolved.rel)) continue;
+        seenRel.add(resolved.rel);
+      }
 
-    toProcess.push({
-      row: r,
-      kind,
-      rel: resolved.rel,
-      abs: resolved.abs,
-      id: existing?.id ?? deterministicNasId(resolved.rel),
-      size,
-    });
+      if (opts.resume && existing && existing.size === size && existing.status === 'ready') {
+        const thumbOk = await nonEmptyFile(existing.thumb_path ? opts.storage.abs(existing.thumb_path) : null);
+        const dispOk = await nonEmptyFile(existing.display_path ? opts.storage.abs(existing.display_path) : null);
+        if (thumbOk && dispOk) {
+          const { eventKey, eventName } = extractEventInfo(r.old_path, r.new_path);
+          const ev = eventMap.get(eventKey);
+          const excluded = isUnsortedDateExcluded(r.new_path);
+          const noDateFolder = isUnsortedNoDate(r.new_path);
+          const exifLoc =
+            existing.location_source === 'exif' && existing.lat !== null && existing.lon !== null
+              ? {
+                  lat: existing.lat,
+                  lon: existing.lon,
+                  placeCity: existing.place_city,
+                  placeCountry: existing.place_country,
+                }
+              : null;
+          const evNext = resolveEventMetadata({
+            exifLoc,
+            ev,
+            fallbackEventName: eventName,
+            eventKey,
+            excluded,
+            places,
+          });
+          const dateNext = resolveTakenAt(r.date_taken, existing.taken_at, existing.taken_subsec, {
+            noExifFallback: noDateFolder,
+          });
+          const next = {
+            ...evNext,
+            taken_at: dateNext.takenAt,
+            taken_subsec: dateNext.takenSubsec,
+          };
+          const changed = (Object.keys(next) as (keyof typeof next)[]).some((k) => existing![k] !== next[k]);
+          if (changed) {
+            repo.update(existing.id, next);
+            summary.updatedMetadata++;
+          }
+          summary.skippedExisting++;
+          continue;
+        }
+      }
+
+      if (!resolved) {
+        resolved = await resolveRelativeCsvPath(opts.mediaRoot, r.new_path);
+        if (size <= 0) size = (await stat(resolved.abs)).size;
+        if (!existing && seenRel.has(resolved.rel)) continue;
+        seenRel.add(resolved.rel);
+      }
+
+      toProcess.push({
+        row: r,
+        kind,
+        rel: resolved.rel,
+        abs: resolved.abs,
+        id: existing?.id ?? deterministicNasId(resolved.rel),
+        size,
+        existing,
+      });
+    } catch (err) {
+      summary.failed++;
+      const reason =
+        err instanceof InvalidExternalPathError
+          ? err.message
+          : (err as { code?: string }).code ?? (err as Error).message.slice(0, 200);
+      log(`[fail] ${kind} row=${idx + 1} err=${reason}`);
+    }
   }
 
   const processOne = async (item: Prepared) => {
     const t0 = Date.now();
-    const { row, kind, rel, abs, id } = item;
+    const { row, kind, rel, abs, id, existing } = item;
     const ext = path.posix.extname(rel).toLowerCase();
     const { eventKey, eventName } = extractEventInfo(row.old_path, row.new_path);
     const ev = eventMap.get(eventKey);
     const excluded = isUnsortedDateExcluded(row.new_path);
+    const noDateFolder = isUnsortedNoDate(row.new_path);
 
     try {
       const [{ sha256, size }, meta] = await Promise.all([
@@ -913,7 +1089,9 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
           : videoMetadata(abs).then((m) => ({ ...m, cameraModel: null as string | null })),
       ]);
 
-      const { takenAt, takenSubsec } = resolveTakenAt(row.date_taken, meta.takenAt, meta.takenSubsec);
+      const { takenAt, takenSubsec } = resolveTakenAt(row.date_taken, meta.takenAt, meta.takenSubsec, {
+        noExifFallback: noDateFolder,
+      });
       const evMeta = resolveEventMetadata({
         exifLoc: meta.lat !== null && meta.lon !== null ? { lat: meta.lat, lon: meta.lon } : null,
         ev,
@@ -980,6 +1158,7 @@ export async function importNas(opts: ImportNasOptions): Promise<ImportNasSummar
       summary.failed++;
       const msg = (err as Error).message.slice(0, 500);
       log(`[fail] ${kind} id=${id} err=${msg}`);
+      if (existing?.status === 'ready') return;
       repo.upsertNas({
         id,
         original_name: path.posix.basename(rel),

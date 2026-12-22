@@ -1,15 +1,20 @@
 import path from 'node:path';
 import { config } from '../src/config.js';
-import { extractEvents, findManifestCsv } from '../src/media/nas.js';
+import { extractEvents, findManifestCsv, parseCliArgs } from '../src/media/nas.js';
 
-function argValue(flag: string): string | undefined {
-  const idx = process.argv.indexOf(flag);
-  return idx !== -1 ? process.argv[idx + 1] : undefined;
+let parsed: ReturnType<typeof parseCliArgs>;
+try {
+  parsed = parseCliArgs(process.argv.slice(2), {
+    valueFlags: ['--media-root', '--manifest', '--out'],
+  });
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
 }
 
-const mediaRoot = config.mediaRoot ?? (argValue('--media-root') ? path.resolve(argValue('--media-root')!) : undefined);
-const explicitManifest = argValue('--manifest') ?? process.env.MANIFEST_CSV;
-const outFile = path.resolve(argValue('--out') ?? path.join(config.dataDir, 'event-places.json'));
+const mediaRoot = config.mediaRoot ?? (parsed.values['--media-root'] ? path.resolve(parsed.values['--media-root']) : undefined);
+const explicitManifest = parsed.values['--manifest'] ?? process.env.MANIFEST_CSV;
+const outFile = path.resolve(parsed.values['--out'] ?? path.join(config.dataDir, 'event-places.json'));
 
 if (!explicitManifest && !mediaRoot) {
   console.error('MEDIA_ROOT or MANIFEST_CSV is required');
