@@ -65,6 +65,7 @@ interface GameRoom {
 export interface ActiveRoundMedia {
   roomId: string;
   row: MediaRow;
+  strippedCache?: Promise<Buffer>;
 }
 
 export interface GameManagerOptions {
@@ -133,11 +134,20 @@ export class GameManager {
 
   attachSocket(ws: WebSocket): void {
     ws.on('message', (data) => {
-      const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
-      this.handleRawMessage(ws, text);
+      try {
+        const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+        this.handleRawMessage(ws, text);
+      } catch (err) {
+        this.logger?.error(`game ws message error: ${(err as Error).message}`);
+        this.sendError(ws, 'INTERNAL_ERROR', 'erreur interne');
+      }
     });
     ws.on('close', () => {
-      this.handleDisconnect(ws);
+      try {
+        this.handleDisconnect(ws);
+      } catch (err) {
+        this.logger?.error(`game ws close error: ${(err as Error).message}`);
+      }
     });
     ws.on('error', (err) => {
       this.logger?.warn(`game ws error: ${err.message}`);
@@ -236,12 +246,13 @@ export class GameManager {
     const token = typeof msg.playerToken === 'string' && msg.playerToken ? msg.playerToken : undefined;
     const requestedRoomId = typeof msg.roomId === 'string' && msg.roomId ? msg.roomId : undefined;
 
-    if (existing) {
-      if (token && existing.player.token === token) {
+    if (existing && token && existing.player.token === token) {
+      const sameTarget =
+        roomKind === existing.room.roomType && (!requestedRoomId || requestedRoomId === existing.room.roomId);
+      if (sameTarget) {
         this.sendJoinedAndCatchup(existing.room, existing.player, ws, true);
         return;
       }
-      this.removePlayer(existing.room, existing.player, true);
     }
 
     // Reconnect attempt via playerToken.
@@ -252,6 +263,9 @@ export class GameManager {
           : this.multiRoom;
       const slot = targetRoom?.players.find((p) => p.token === token);
       if (targetRoom && slot) {
+        if (existing && existing.player !== slot) {
+          this.removePlayer(existing.room, existing.player, false);
+        }
         clearTimeout(slot.disconnectTimer);
         slot.disconnectTimer = undefined;
         clearTimeout(targetRoom.emptyTimer);
@@ -272,6 +286,7 @@ export class GameManager {
         this.socketIndex.set(ws, { room: targetRoom, player: slot });
         this.sendJoinedAndCatchup(targetRoom, slot, ws, true);
         this.broadcastRoomState(targetRoom, ws);
+        this.checkProgression(targetRoom);
         return;
       }
     }
@@ -288,6 +303,20 @@ export class GameManager {
       return;
     }
 
+    if (roomKind === 'multi') {
+      const otherWithColor = this.multiRoom.players.some(
+        (p) => p.color === color && p !== existing?.player,
+      );
+      if (otherWithColor) {
+        this.sendError(ws, 'COLOR_TAKEN', 'cette couleur est déjà prise');
+        return;
+      }
+    }
+
+    if (existing) {
+      this.removePlayer(existing.room, existing.player, false);
+    }
+
     let room: GameRoom;
     if (roomKind === 'solo') {
       const soloId = `solo:${randomBytes(8).toString('hex')}`;
@@ -297,10 +326,6 @@ export class GameManager {
       room = this.multiRoom;
       if (room.phase === 'finished' && room.players.every((p) => !p.connected)) {
         this.resetRoomToLobby(room, false);
-      }
-      if (room.players.some((p) => p.color === color)) {
-        this.sendError(ws, 'COLOR_TAKEN', 'cette couleur est déjà prise');
-        return;
       }
     }
 
@@ -422,14 +447,21 @@ export class GameManager {
       includeVideos: room.settings.includeVideos,
       excludeIds: room.usedMediaIds,
     });
-    if (deck.length === 0 && room.usedMediaIds.size > 0) {
+    if (deck.length < room.settings.rounds && room.usedMediaIds.size > 0) {
       room.usedMediaIds.clear();
-      deck = drawDeck(this.db, {
+      const totalMaxHome =
+        room.settings.mode === 'geo_time'
+          ? Math.max(1, Math.floor(room.settings.rounds / 5))
+          : room.settings.rounds;
+      const homeUsed = deck.filter((r) => r.is_home === 1).length;
+      const extra = drawDeck(this.db, {
         mode: room.settings.mode,
-        count: room.settings.rounds,
+        count: room.settings.rounds - deck.length,
         includeVideos: room.settings.includeVideos,
-        excludeIds: room.usedMediaIds,
+        excludeIds: new Set(deck.map((r) => r.id)),
+        maxHome: Math.max(0, totalMaxHome - homeUsed),
       });
+      deck = [...deck, ...extra];
     }
     if (deck.length === 0) {
       this.sendError(ws, 'NO_ELIGIBLE_MEDIA', 'aucun média éligible pour ce mode');
@@ -524,13 +556,24 @@ export class GameManager {
 
     const homeUsed = room.deck.slice(0, room.roundIndex).filter((r) => r.is_home === 1).length;
     const maxHome = room.settings.mode === 'geo_time' ? Math.max(1, Math.floor(room.deck.length / 5)) : room.deck.length;
+    const deckIds = new Set(room.deck.map((r) => r.id));
+    const exclude = new Set(room.usedMediaIds);
+    for (const id of deckIds) exclude.add(id);
 
-    const replacement = drawReplacement(this.db, {
+    let replacement = drawReplacement(this.db, {
       mode: room.settings.mode,
       includeVideos: room.settings.includeVideos,
-      excludeIds: room.usedMediaIds,
+      excludeIds: exclude,
       allowHome: homeUsed < maxHome,
     });
+    if (!replacement && room.usedMediaIds.size > 0) {
+      replacement = drawReplacement(this.db, {
+        mode: room.settings.mode,
+        includeVideos: room.settings.includeVideos,
+        excludeIds: deckIds,
+        allowHome: homeUsed < maxHome,
+      });
+    }
 
     if (replacement) {
       room.deck[room.roundIndex] = replacement;
@@ -538,13 +581,14 @@ export class GameManager {
       return;
     }
 
-    if (room.roundIndex + 1 < room.deck.length) {
-      this.startRound(room, room.roundIndex + 1);
-    } else if (room.roundIndex > 0) {
-      this.finishGame(room);
-    } else {
+    room.deck.splice(room.roundIndex, 1);
+    if (room.deck.length === 0) {
       this.resetRoomToLobby(room, true);
       this.sendError(ws, 'NO_ELIGIBLE_MEDIA', 'aucune autre photo disponible');
+    } else if (room.roundIndex < room.deck.length) {
+      this.startRound(room, room.roundIndex);
+    } else {
+      this.finishGame(room);
     }
   }
 
@@ -585,31 +629,24 @@ export class GameManager {
       if (idx !== -1) {
         room.players.splice(idx, 1);
         if (room.hostId === player.id) this.reassignHost(room);
+        if (room.players.length === 0) {
+          this.resetEmptyRoom(room);
+          return;
+        }
         this.broadcastRoomState(room);
+        this.checkProgression(room);
       }
     }, this.disconnectTtlMs).unref();
 
     if (room.hostId === player.id) this.reassignHost(room);
 
     if (room.players.every((p) => !p.connected)) {
-      clearTimeout(room.emptyTimer);
-      room.emptyTimer = setTimeout(() => {
-        if (!room.players.every((p) => !p.connected)) return;
-        this.invalidateRoundToken(room);
-        if (room.roomType === 'solo') {
-          this.clearRoomTimers(room);
-          this.soloRooms.delete(room.roomId);
-        } else {
-          this.resetRoomToLobby(room, false);
-          room.usedMediaIds.clear();
-        }
-      }, this.emptyRoomTtlMs).unref();
+      this.scheduleEmptyRoomReset(room);
       return;
     }
 
     this.broadcastRoomState(room);
-    if (room.phase === 'guessing') this.checkReveal(room);
-    else if (room.phase === 'reveal') this.checkAdvance(room);
+    this.checkProgression(room);
   }
 
   private removePlayer(room: GameRoom, player: PlayerSlot, closeSocket: boolean): void {
@@ -633,23 +670,50 @@ export class GameManager {
     if (idx !== -1) room.players.splice(idx, 1);
     if (room.hostId === player.id) this.reassignHost(room);
 
+    if (room.players.length === 0 || (room.roomType === 'solo' && room.players.every((p) => !p.connected))) {
+      this.resetEmptyRoom(room);
+      return;
+    }
+
     if (room.players.every((p) => !p.connected)) {
-      this.invalidateRoundToken(room);
-      if (room.roomType === 'solo') {
-        this.clearRoomTimers(room);
-        this.soloRooms.delete(room.roomId);
-        return;
-      }
-      if (room.players.length === 0) {
-        this.resetRoomToLobby(room, false);
-        room.usedMediaIds.clear();
-        return;
-      }
+      this.scheduleEmptyRoomReset(room);
+      return;
     }
 
     this.broadcastRoomState(room);
+    this.checkProgression(room);
+  }
+
+  private scheduleEmptyRoomReset(room: GameRoom): void {
+    clearTimeout(room.emptyTimer);
+    room.emptyTimer = setTimeout(() => {
+      if (!room.players.every((p) => !p.connected)) return;
+      this.resetEmptyRoom(room);
+    }, this.emptyRoomTtlMs).unref();
+  }
+
+  private resetEmptyRoom(room: GameRoom): void {
+    this.invalidateRoundToken(room);
+    if (room.roomType === 'solo') {
+      this.clearRoomTimers(room);
+      this.soloRooms.delete(room.roomId);
+    } else {
+      this.resetRoomToLobby(room, false);
+      room.usedMediaIds.clear();
+    }
+  }
+
+  private checkProgression(room: GameRoom): void {
     if (room.phase === 'guessing') this.checkReveal(room);
     else if (room.phase === 'reveal') this.checkAdvance(room);
+  }
+
+  private advanceOrFinish(room: GameRoom): void {
+    if (room.roundIndex + 1 < room.deck.length) {
+      this.startRound(room, room.roundIndex + 1);
+    } else {
+      this.finishGame(room);
+    }
   }
 
   private reassignHost(room: GameRoom): void {
@@ -686,8 +750,13 @@ export class GameManager {
 
   private checkReveal(room: GameRoom): void {
     if (room.phase !== 'guessing') return;
-    const activeConnected = room.players.filter((p) => p.connected && !p.waitingNextRound);
-    if (activeConnected.length === 0) return;
+    const connected = room.players.filter((p) => p.connected);
+    if (connected.length === 0) return;
+    const activeConnected = connected.filter((p) => !p.waitingNextRound);
+    if (activeConnected.length === 0) {
+      this.advanceOrFinish(room);
+      return;
+    }
     if (activeConnected.every((p) => room.roundGuesses.has(p.id))) {
       this.revealRound(room);
     }
@@ -768,17 +837,11 @@ export class GameManager {
 
   private checkAdvance(room: GameRoom): void {
     if (room.phase !== 'reveal') return;
-    const activeConnected = room.players.filter((p) => p.connected && !p.waitingNextRound);
-    const allReady =
-      activeConnected.length > 0
-        ? activeConnected.every((p) => room.roundReady.has(p.id))
-        : room.players.some((p) => p.connected && room.roundReady.has(p.id));
-    if (!allReady) return;
-
-    if (room.roundIndex + 1 < room.deck.length) {
-      this.startRound(room, room.roundIndex + 1);
-    } else {
-      this.finishGame(room);
+    const connected = room.players.filter((p) => p.connected);
+    if (connected.length === 0) return;
+    const activeConnected = connected.filter((p) => !p.waitingNextRound);
+    if (activeConnected.length === 0 || activeConnected.every((p) => room.roundReady.has(p.id))) {
+      this.advanceOrFinish(room);
     }
   }
 
@@ -940,13 +1003,22 @@ export class GameManager {
     const payload = JSON.stringify(msg);
     for (const p of room.players) {
       if (p.connected && p.ws && p.ws !== exceptWs && p.ws.readyState === 1) {
-        p.ws.send(payload);
+        try {
+          p.ws.send(payload);
+        } catch (err) {
+          this.logger?.warn(`game ws broadcast error: ${(err as Error).message}`);
+        }
       }
     }
   }
 
   private send(ws: WebSocket, msg: ServerMessage): void {
-    if (ws.readyState === 1) ws.send(JSON.stringify(msg));
+    if (ws.readyState !== 1) return;
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch (err) {
+      this.logger?.warn(`game ws send error: ${(err as Error).message}`);
+    }
   }
 
   private sendError(ws: WebSocket, code: string, message: string): void {

@@ -141,17 +141,19 @@ describe('game deck', () => {
     expect(timeDeck).toHaveLength(5);
   });
 
-  it('filters videos by includeVideos and duration <= 120s', () => {
+  it('filters videos by includeVideos, duration <= 120s, and excludes upload videos', () => {
     const database = setupDb();
     seedItem(database, { id: 'p1', kind: 'photo', event_key: '2015/p1' });
+    seedItem(database, { id: 'p_up', kind: 'photo', source_kind: 'upload', display_path: null, event_key: '2015/p2' });
     seedItem(database, { id: 'v_short', kind: 'video', duration: 45, event_key: '2015/v1' });
     seedItem(database, { id: 'v_long', kind: 'video', duration: 121, event_key: '2015/v2' });
+    seedItem(database, { id: 'v_upload', kind: 'video', source_kind: 'upload', display_path: 'derived/v_upload/display.mp4', duration: 10, event_key: '2015/v3' });
 
     const photosOnly = drawDeck(database, { mode: 'geo_time', count: 5, includeVideos: false });
-    expect(photosOnly.map((r) => r.id)).toEqual(['p1']);
+    expect(photosOnly.map((r) => r.id).sort()).toEqual(['p1', 'p_up']);
 
     const withVideos = drawDeck(database, { mode: 'geo_time', count: 5, includeVideos: true });
-    expect(withVideos.map((r) => r.id).sort()).toEqual(['p1', 'v_short']);
+    expect(withVideos.map((r) => r.id).sort()).toEqual(['p1', 'p_up', 'v_short']);
   });
 
   it('respects excludeIds, falls back across buckets when few events exist, and draws replacements', () => {

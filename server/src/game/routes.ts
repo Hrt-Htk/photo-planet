@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import type { AppContext } from '../context.js';
 import type { MediaRow } from '../media/types.js';
 import { GameManager } from './manager.js';
-import { listGameScores, saveGameScore } from './scores.js';
+import { listGameScores } from './scores.js';
 import type { GameMode } from './types.js';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -86,12 +86,13 @@ async function resolveGameMediaFile(
       stripExif: false,
     };
   }
+  // Uploaded videos may carry container metadata; only re-encoded upload photos are served.
+  if (row.kind !== 'photo') return null;
   const rel = row.display_path ?? row.original_path;
   return {
     absPath: ctx.storage.abs(rel),
     mime: mimeForServedFile(rel, row.mime),
-    // Upload photos without a derived display file may still contain EXIF GPS/dates.
-    stripExif: row.kind === 'photo' && !row.display_path,
+    stripExif: true,
   };
 }
 
@@ -116,57 +117,6 @@ export function registerGame(app: FastifyInstance, ctx: AppContext): GameManager
     return { scores: listGameScores(ctx.db, { mode, limit }) };
   });
 
-  app.post<{
-    Body: {
-      playerName?: unknown;
-      mode?: unknown;
-      rounds?: unknown;
-      totalScore?: unknown;
-      avgDistanceKm?: unknown;
-      avgYearDiff?: unknown;
-    };
-  }>('/api/game/scores', async (req, reply) => {
-    const body = req.body ?? {};
-    const playerName = typeof body.playerName === 'string' ? body.playerName.trim() : '';
-    if (!playerName || playerName.length > 24) {
-      return reply.code(400).send({ error: 'playerName invalide' });
-    }
-    if (body.mode !== 'geo_time' && body.mode !== 'time_only') {
-      return reply.code(400).send({ error: 'mode invalide' });
-    }
-    if (typeof body.rounds !== 'number' || !Number.isInteger(body.rounds) || body.rounds < 1 || body.rounds > 20) {
-      return reply.code(400).send({ error: 'rounds invalide' });
-    }
-    if (typeof body.totalScore !== 'number' || !Number.isFinite(body.totalScore) || body.totalScore < 0) {
-      return reply.code(400).send({ error: 'totalScore invalide' });
-    }
-    const avgDistanceKm =
-      body.avgDistanceKm === undefined || body.avgDistanceKm === null
-        ? null
-        : typeof body.avgDistanceKm === 'number' && Number.isFinite(body.avgDistanceKm) && body.avgDistanceKm >= 0
-          ? body.avgDistanceKm
-          : undefined;
-    const avgYearDiff =
-      body.avgYearDiff === undefined || body.avgYearDiff === null
-        ? null
-        : typeof body.avgYearDiff === 'number' && Number.isFinite(body.avgYearDiff) && body.avgYearDiff >= 0
-          ? body.avgYearDiff
-          : undefined;
-    if (avgDistanceKm === undefined || avgYearDiff === undefined) {
-      return reply.code(400).send({ error: 'moyennes invalides' });
-    }
-
-    const score = saveGameScore(ctx.db, {
-      playerName,
-      mode: body.mode,
-      rounds: body.rounds,
-      totalScore: body.totalScore,
-      avgDistanceKm,
-      avgYearDiff,
-    });
-    return reply.code(201).send({ score });
-  });
-
   app.get<{ Params: { roundToken: string } }>('/api/game/media/:roundToken', async (req, reply) => {
     const active = manager.getRoundMedia(req.params.roundToken);
     if (!active) return reply.code(404).send({ error: 'introuvable' });
@@ -176,10 +126,15 @@ export function registerGame(app: FastifyInstance, ctx: AppContext): GameManager
 
     if (resolved.stripExif) {
       try {
-        const cleanBuf = await sharp(resolved.absPath, { failOn: 'none' }).rotate().webp({ quality: 82 }).toBuffer();
+        active.strippedCache ??= sharp(resolved.absPath, { failOn: 'error' })
+          .rotate()
+          .webp({ quality: 82 })
+          .toBuffer();
+        const cleanBuf = await active.strippedCache;
         return sendBufferWithRange(reply, cleanBuf, 'image/webp', req.headers.range);
       } catch {
-        // Synthetic test buffers or non-image test payloads fall back to raw bytes.
+        active.strippedCache = undefined;
+        return reply.code(404).send({ error: 'introuvable' });
       }
     }
 

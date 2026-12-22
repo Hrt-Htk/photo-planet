@@ -4,7 +4,7 @@ Protocol reference for the Photo Planet Geo/Time Guessr frontend.
 
 ## HTTP Endpoints
 
-All `/api/game/*` routes are protected by the `pp_session` cookie when `APP_PASSWORD` is set (`401` if unauthenticated). `READ_ONLY_MODE=true` allows all game endpoints (WS gameplay, `/api/game/media/:token`, `/api/game/scores`) while blocking media writes (`403`).
+All `/api/game/*` routes are protected by the `pp_session` cookie when `APP_PASSWORD` is set (`401` if unauthenticated). `READ_ONLY_MODE=true` allows playing over WebSocket and reading `/api/game/*` endpoints (scores are saved automatically by the server on `game_over`) while blocking HTTP writes (`403`).
 
 ### `GET /api/game/lobby`
 Returns the shared multiplayer lobby summary for the top `[ Explorer | Jouer (N) ]` switcher:
@@ -24,7 +24,7 @@ Streams the active round's photo or video with `Range`/`206` support (`416` on i
 - Returns `404` when the token is unknown, skipped, or the round/game has ended.
 
 ### `GET /api/game/scores?mode=geo_time&limit=20`
-Returns leaderboard rows from `game_scores` ordered by `total_score DESC, played_at DESC`.
+Returns leaderboard rows from `game_scores` ordered by `total_score DESC, played_at DESC` (the server automatically saves each participant's score when `game_over` fires).
 - `mode` (optional): `'geo_time' | 'time_only'`
 - `limit` (optional): `1..100` (default `20`)
 ```json
@@ -43,10 +43,6 @@ Returns leaderboard rows from `game_scores` ordered by `total_score DESC, played
   ]
 }
 ```
-
-### `POST /api/game/scores`
-Optional manual score save endpoint (`{ playerName, mode, rounds, totalScore, avgDistanceKm?, avgYearDiff? }` -> `201 { score }`).
-Note: WebSocket games automatically save each participant's final score to `game_scores` when `game_over` fires, so the frontend should not `POST` again after a WebSocket game.
 
 ## WebSocket (`GET /api/game/ws`)
 

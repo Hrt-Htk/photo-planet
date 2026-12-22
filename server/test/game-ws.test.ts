@@ -481,28 +481,14 @@ describe('game WebSocket and API integration', () => {
     expect((await fetch(`${baseUrl}/api/game/media/nonexistent`, { headers: { cookie } })).status).toBe(404);
   });
 
-  it('allows full gameplay and saving scores in READ_ONLY_MODE while still blocking media writes', async () => {
+  it('allows full gameplay and automatic score saving in READ_ONLY_MODE while blocking HTTP writes', async () => {
     const { app: application, baseUrl, wsUrl } = await startServer({ readOnlyMode: true });
     await seedSyntheticNasItems(application, 2);
 
-    // Media write still blocked with 403.
+    // Media write still blocked with 403; POST /api/game/scores is removed (403 in RO mode).
     const mediaDel = await fetch(`${baseUrl}/api/media/syn_0`, { method: 'DELETE' });
     expect(mediaDel.status).toBe(403);
-
-    // Direct POST /api/game/scores works in READ_ONLY_MODE.
-    const postScore = await fetch(`${baseUrl}/api/game/scores`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        playerName: 'Direct',
-        mode: 'geo_time',
-        rounds: 5,
-        totalScore: 12345,
-        avgDistanceKm: 42.5,
-        avgYearDiff: 1.2,
-      }),
-    });
-    expect(postScore.status).toBe(201);
+    expect((await fetch(`${baseUrl}/api/game/scores`, { method: 'POST', body: '{}' })).status).toBe(403);
 
     // Full WebSocket game works in READ_ONLY_MODE.
     const p1 = await connectWs(wsUrl);
@@ -520,6 +506,285 @@ describe('game WebSocket and API integration', () => {
     const scores = (await (await fetch(`${baseUrl}/api/game/scores`)).json()) as {
       scores: Array<{ playerName: string }>;
     };
-    expect(scores.scores.map((s) => s.playerName).sort()).toEqual(['Direct', 'ReadOnlyPlayer']);
+    expect(scores.scores.map((s) => s.playerName)).toEqual(['ReadOnlyPlayer']);
+  });
+
+  it('prevents stuck rounds on leave-while-other-disconnected, reconnect-after-all-disconnect, and late-joiner-only', async () => {
+    const { app: application, baseUrl, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 4);
+
+    // Case A(1): P1 disconnects, then P2 leaves -> roundToken stays valid and P1 can reconnect and continue.
+    const p1 = await connectWs(wsUrl);
+    p1.send({ type: 'join', room: 'multi', name: 'P1', color: PLAYER_COLORS[0] });
+    const j1 = await p1.next('joined');
+    const p2 = await connectWs(wsUrl);
+    p2.send({ type: 'join', room: 'multi', name: 'P2', color: PLAYER_COLORS[1] });
+    const j2 = await p2.next('joined');
+
+    p1.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
+    const r1 = await p1.next('round_start');
+    await p2.next('round_start');
+
+    await p1.close();
+    p2.send({ type: 'leave' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Token must still be valid for P1 to reconnect.
+    expect((await fetch(`${baseUrl}${r1.mediaUrl}`)).status).toBe(200);
+
+    const p1Re = await connectWs(wsUrl);
+    p1Re.send({ type: 'join', room: 'multi', playerToken: j1.playerToken });
+    expect((await p1Re.next('joined')).reconnected).toBe(true);
+    const r1Catchup = await p1Re.next('round_start');
+    expect(r1Catchup.mediaUrl).toBe(r1.mediaUrl);
+
+    // If P1 also leaves now, room is empty and resets cleanly to lobby (token invalidated).
+    p1Re.send({ type: 'leave' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect((await fetch(`${baseUrl}${r1.mediaUrl}`)).status).toBe(404);
+    expect(await (await fetch(`${baseUrl}/api/game/lobby`)).json()).toEqual({
+      open: false,
+      phase: 'lobby',
+      playerCount: 0,
+      connectedCount: 0,
+    });
+
+    // Case A(2): Everyone disconnects during guessing (after P1 submitted) and during reveal (after P1 ready).
+    const a1 = await connectWs(wsUrl);
+    a1.send({ type: 'join', room: 'multi', name: 'A1', color: PLAYER_COLORS[0] });
+    const ja1 = await a1.next('joined');
+    const a2 = await connectWs(wsUrl);
+    a2.send({ type: 'join', room: 'multi', name: 'A2', color: PLAYER_COLORS[1] });
+    const ja2 = await a2.next('joined');
+
+    a1.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
+    await a1.next('round_start');
+    await a2.next('round_start');
+
+    // A1 submits, A1 disconnects, then A2 disconnects -> room is empty in guessing.
+    a1.send({ type: 'submit_guess', year: 2015 });
+    await a1.next('player_submitted');
+    await a1.close();
+    await a2.close();
+
+    // A1 reconnects -> checkReveal re-runs and reveals immediately because A2 is disconnected!
+    const a1Re = await connectWs(wsUrl);
+    a1Re.send({ type: 'join', room: 'multi', playerToken: ja1.playerToken });
+    await a1Re.next('joined');
+    expect((await a1Re.next('round_reveal')).round).toBe(1);
+
+    // A2 reconnects in reveal; A1 presses ready, A1 disconnects, A2 disconnects -> room empty in reveal.
+    const a2Re = await connectWs(wsUrl);
+    a2Re.send({ type: 'join', room: 'multi', playerToken: ja2.playerToken });
+    await a2Re.next('round_reveal');
+
+    a1Re.send({ type: 'ready' });
+    await a1Re.next('player_ready');
+    await a1Re.close();
+    await a2Re.close();
+
+    // A1 reconnects -> checkAdvance re-runs and immediately starts round 2!
+    const a1Re2 = await connectWs(wsUrl);
+    a1Re2.send({ type: 'join', room: 'multi', playerToken: ja1.playerToken });
+    await a1Re2.next('joined');
+    expect((await a1Re2.next('round_start')).round).toBe(2);
+
+    // Case A(3): Only late joiner left connected -> must not freeze (advances or finishes game).
+    const late = await connectWs(wsUrl);
+    late.send({ type: 'join', room: 'multi', name: 'Late', color: PLAYER_COLORS[2] });
+    expect((await late.next('joined')).waitingNextRound).toBe(true);
+    await late.next('round_start');
+
+    // A1 (the only active player in round 2) leaves -> only Late is connected on final round -> game_over!
+    a1Re2.send({ type: 'leave' });
+    expect((await late.next('game_over')).rounds).toBe(2);
+    late.send({ type: 'leave' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Case A(3) mid-game: round 1 of 2, active players disconnect while late joiner is connected -> advances to round 2.
+    const b1 = await connectWs(wsUrl);
+    b1.send({ type: 'join', room: 'multi', name: 'B1', color: PLAYER_COLORS[0] });
+    await b1.next('joined');
+    b1.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
+    await b1.next('round_start');
+
+    const bLate = await connectWs(wsUrl);
+    bLate.send({ type: 'join', room: 'multi', name: 'BLate', color: PLAYER_COLORS[1] });
+    expect((await bLate.next('joined')).waitingNextRound).toBe(true);
+    await bLate.next('round_start');
+
+    await b1.close();
+    const r2Late = await bLate.next('round_start');
+    expect(r2Late.round).toBe(2);
+    // BLate is now active and can submit!
+    bLate.send({ type: 'submit_guess', year: 2015 });
+    expect((await bLate.next('round_reveal')).round).toBe(2);
+    void j2;
+  });
+
+  it('handles same-socket re-join cleanly without closing ws or leaving zombie players', async () => {
+    const { app: application, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 2);
+
+    const p1 = await connectWs(wsUrl);
+    p1.send({ type: 'join', room: 'multi', name: 'Alice', color: PLAYER_COLORS[0] });
+    await p1.next('joined');
+    await p1.next('room_state');
+
+    // Invalid re-join on same socket returns error and keeps socket open + existing player intact.
+    p1.send({ type: 'join', room: 'multi', name: '', color: PLAYER_COLORS[0] });
+    expect((await p1.next('error')).code).toBe('INVALID_NAME');
+
+    // Valid re-join on same socket with same color keeps socket open and replaces Alice with Alice2 (no zombie).
+    p1.send({ type: 'join', room: 'multi', name: 'Alice2', color: PLAYER_COLORS[0] });
+    const j2 = await p1.next('joined');
+    expect(j2.reconnected).toBe(false);
+    const s2 = await p1.next('room_state');
+    expect(s2.players).toHaveLength(1);
+    expect(s2.players[0]!.name).toBe('Alice2');
+    expect(p1.ws.readyState).toBe(WebSocket.OPEN);
+
+    // Switch from multi to solo on the same socket.
+    p1.send({ type: 'join', room: 'solo', name: 'SoloAlice', color: PLAYER_COLORS[1] });
+    const jSolo = await p1.next('joined');
+    expect(jSolo.roomType).toBe('solo');
+    expect(p1.ws.readyState).toBe(WebSocket.OPEN);
+    p1.send({ type: 'start_game', mode: 'time_only', rounds: 1, includeVideos: false });
+    expect((await p1.next('round_start')).round).toBe(1);
+  });
+
+  it('recycles used items for short decks, keeps skip non-duplicating and continuous, and hardens media/WS', async () => {
+    const { app: application, baseUrl, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 3);
+
+    // 1. Deck recycling: play 2-round game, play_again, then start 3-round game (1 unseen + 2 recycled).
+    const p1 = await connectWs(wsUrl);
+    p1.send({ type: 'join', room: 'multi', name: 'Host', color: PLAYER_COLORS[0] });
+    await p1.next('joined');
+
+    p1.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
+    await p1.next('round_start');
+    p1.send({ type: 'submit_guess', year: 2015 });
+    await p1.next('round_reveal');
+    p1.send({ type: 'ready' });
+    await p1.next('round_start');
+    p1.send({ type: 'submit_guess', year: 2015 });
+    await p1.next('round_reveal');
+    p1.send({ type: 'ready' });
+    await p1.next('game_over');
+
+    p1.send({ type: 'play_again' });
+    await p1.next('room_state');
+
+    p1.send({ type: 'start_game', mode: 'time_only', rounds: 3, includeVideos: false });
+    const seenUrls = new Set<string>();
+    for (let r = 1; r <= 3; r++) {
+      const rs = await p1.next('round_start');
+      expect(rs.round).toBe(r);
+      expect(rs.totalRounds).toBe(3);
+      seenUrls.add(rs.mediaUrl);
+      p1.send({ type: 'submit_guess', year: 2015 });
+      await p1.next('round_reveal');
+      p1.send({ type: 'ready' });
+    }
+    await p1.next('game_over');
+    expect(seenUrls.size).toBe(3);
+
+    // 2. Skip when no replacement exists outside current deck: splices item without jumping round number.
+    p1.send({ type: 'play_again' });
+    await p1.next('room_state');
+    p1.send({ type: 'start_game', mode: 'time_only', rounds: 3, includeVideos: false });
+    const r1 = await p1.next('round_start');
+    expect(r1.round).toBe(1);
+    expect(r1.totalRounds).toBe(3);
+
+    p1.send({ type: 'skip' });
+    const r1AfterSkip = await p1.next('round_start');
+    expect(r1AfterSkip.round).toBe(1);
+    expect(r1AfterSkip.totalRounds).toBe(2);
+    expect(r1AfterSkip.mediaUrl).not.toBe(r1.mediaUrl);
+
+    // 3. POST /api/game/scores does not exist (404 when writable).
+    expect((await fetch(`${baseUrl}/api/game/scores`, { method: 'POST', body: '{}' })).status).toBe(404);
+
+    // 4. WebSocket maxPayload (16 KB) terminates offending client without crashing server or other player.
+    const bad = await connectWs(wsUrl);
+    const closedPromise = new Promise<void>((resolve) => bad.ws.once('close', () => resolve()));
+    bad.ws.send('x'.repeat(32 * 1024));
+    await closedPromise;
+
+    // Host p1 still works normally after bad client exceeded maxPayload.
+    p1.send({ type: 'submit_guess', year: 2015 });
+    expect((await p1.next('round_reveal')).round).toBe(1);
+  });
+
+  it('strips EXIF from HEIC-derived upload display files, caches per round, and fails closed on corrupt photos', async () => {
+    const { app: application, baseUrl, wsUrl } = await startServer();
+    const fixturePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'photo-lisbon.jpg');
+    const fixtureBytes = readFileSync(fixturePath);
+
+    // Simulate an uploaded HEIC whose derived display.jpg still carries EXIF GPS/Date.
+    const heicDisplayRel = application.ctx.storage.derivedRel('heic_up', 'display.jpg');
+    mkdirSync(path.dirname(application.ctx.storage.abs(heicDisplayRel)), { recursive: true });
+    writeFileSync(application.ctx.storage.abs(heicDisplayRel), fixtureBytes);
+    application.ctx.db
+      .prepare(
+        `INSERT INTO media (
+          id, original_name, mime, kind, size, sha256, lat, lon, location_source,
+          taken_at, uploaded_at, status, original_path, display_path,
+          source_kind, event_name, event_key, is_home, game_eligible, dedupe_pending
+        ) VALUES (
+          'heic_up', 'heic.heic', 'image/heic', 'photo', ?, 'sha_heic', 38.7223, -9.1393, 'exif',
+          '2023-06-14T18:32:05+01:00', '2026-01-01T00:00:00Z', 'ready', 'originals/heic_up.heic', ?,
+          'upload', 'Trip', '2023/heic', 0, 1, 0
+        )`,
+      )
+      .run(fixtureBytes.length, heicDisplayRel);
+
+    const p1 = await connectWs(wsUrl);
+    p1.send({ type: 'join', room: 'solo', name: 'ExifCheck', color: PLAYER_COLORS[0] });
+    await p1.next('joined');
+    p1.send({ type: 'start_game', mode: 'geo_time', rounds: 1, includeVideos: false });
+    const rs1 = await p1.next('round_start');
+
+    const res1 = await fetch(`${baseUrl}${rs1.mediaUrl}`);
+    expect(res1.status).toBe(200);
+    const bytes1 = Buffer.from(await res1.arrayBuffer());
+    const exif = await exifr.parse(bytes1).catch(() => undefined);
+    expect(exif?.latitude).toBeUndefined();
+    expect(exif?.DateTimeOriginal).toBeUndefined();
+
+    // Cached per round: second fetch returns identical bytes even if source file is removed.
+    writeFileSync(application.ctx.storage.abs(heicDisplayRel), Buffer.from('corrupted-after-cache'));
+    const res2 = await fetch(`${baseUrl}${rs1.mediaUrl}`);
+    expect(res2.status).toBe(200);
+    expect(Buffer.from(await res2.arrayBuffer()).equals(bytes1)).toBe(true);
+    await p1.close();
+
+    // Corrupt upload photo on a fresh round must fail closed (never leak raw file bytes).
+    application.ctx.db.prepare('DELETE FROM media').run();
+    const badRel = application.ctx.storage.originalRel('bad_img', 'jpg');
+    writeFileSync(application.ctx.storage.abs(badRel), Buffer.from('NOT_A_REAL_JPEG_SECRET_BYTES'));
+    application.ctx.db
+      .prepare(
+        `INSERT INTO media (
+          id, original_name, mime, kind, size, sha256, lat, lon, location_source,
+          taken_at, uploaded_at, status, original_path, display_path,
+          source_kind, event_name, event_key, is_home, game_eligible, dedupe_pending
+        ) VALUES (
+          'bad_img', 'bad.jpg', 'image/jpeg', 'photo', 28, 'sha_bad', 48.85, 2.35, 'manual',
+          '2020-01-01', '2026-01-01T00:00:00Z', 'ready', ?, NULL,
+          'upload', 'Trip', '2020/bad', 0, 1, 0
+        )`,
+      )
+      .run(badRel);
+
+    const p2 = await connectWs(wsUrl);
+    p2.send({ type: 'join', room: 'solo', name: 'FailClosed', color: PLAYER_COLORS[0] });
+    await p2.next('joined');
+    p2.send({ type: 'start_game', mode: 'geo_time', rounds: 1, includeVideos: false });
+    const rsBad = await p2.next('round_start');
+    const badRes = await fetch(`${baseUrl}${rsBad.mediaUrl}`);
+    expect(badRes.status).toBe(404);
   });
 });

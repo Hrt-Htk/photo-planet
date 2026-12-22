@@ -10,6 +10,7 @@ export interface DeckOptions {
   count: number;
   includeVideos: boolean;
   excludeIds?: ReadonlySet<string>;
+  maxHome?: number;
   maxVideoDuration?: number;
   rng?: () => number;
 }
@@ -39,7 +40,10 @@ function queryEligibleRows(
     WHERE status = 'ready'
       AND game_eligible = 1
       AND taken_at IS NOT NULL
-      AND (source_kind = 'upload' OR display_path IS NOT NULL)
+      AND (
+        (source_kind = 'nas' AND display_path IS NOT NULL)
+        OR (source_kind = 'upload' AND kind = 'photo')
+      )
       ${geoClause}
       ${kindClause}
   `;
@@ -152,7 +156,8 @@ export function drawDeck(db: DB, opts: DeckOptions): MediaRow[] {
   const pool = allEligible.filter((r) => !exclude.has(r.id));
   if (pool.length === 0 || opts.count <= 0) return [];
 
-  const maxHome = opts.mode === 'geo_time' ? Math.max(1, Math.floor(opts.count / 5)) : opts.count;
+  const maxHome =
+    opts.maxHome ?? (opts.mode === 'geo_time' ? Math.max(1, Math.floor(opts.count / 5)) : opts.count);
   const buckets = groupByEvent(pool);
   return drawFromBuckets(buckets, Math.min(opts.count, pool.length), maxHome, rng);
 }

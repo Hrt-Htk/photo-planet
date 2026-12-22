@@ -80,15 +80,13 @@ export function buildApp(overrides: Partial<Config> = {}) {
   app.register(fastifyCompress, { global: true });
   app.register(fastifyCookie, { secret: config.sessionSecret });
   registerAuth(app, config);
-  app.register(fastifyWebsocket);
+  app.register(fastifyWebsocket, { options: { maxPayload: 16 * 1024 } });
 
   if (config.readOnlyMode) {
     app.addHook('onRequest', async (req, reply) => {
       const urlPath = req.url.split('?')[0]!;
-      const isAllowedPost =
-        req.method === 'POST' &&
-        (urlPath === '/api/login' || urlPath === '/api/logout' || urlPath === '/api/game/scores');
-      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !isAllowedPost) {
+      const isAuthPost = req.method === 'POST' && (urlPath === '/api/login' || urlPath === '/api/logout');
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !isAuthPost) {
         return reply.code(403).send({ error: 'mode lecture seule activé' });
       }
     });
