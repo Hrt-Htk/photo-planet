@@ -32,6 +32,7 @@ export const MAT = {
   buildingRoofB: 21,
   buildingRoofC: 22,
   buildingShadow: 23,
+  border: 24,
 } as const;
 
 export const RELIEF_NEUTRAL = 4;
@@ -815,7 +816,20 @@ export function rasterizeVectorTile(
     }
   }
 
-  // 7. Buildings (z14 merged blocks, z15 separated houses with 3 roof tones + shadow).
+  // 7. Country borders, not out at sea.
+  const boundaries = vt.layers.boundaries;
+  if (boundaries) {
+    const scale = TILE_SIZE / boundaries.extent;
+    const mask = new Uint8Array(TILE_SIZE * TILE_SIZE);
+    for (let i = 0; i < boundaries.length; i++) {
+      const f = boundaries.feature(i);
+      if (f.type !== 2 || f.properties.kind !== 'country') continue;
+      for (const line of f.loadGeometry()) drawPolyline(mask, TILE_SIZE, line, scale, 2, 1);
+    }
+    for (let i = 0; i < mask.length; i++) if (mask[i] && !oceanMask[i]) buf[i] = packTexel(MAT.border);
+  }
+
+  // 8. Buildings (z14 merged blocks, z15 separated houses with 3 roof tones + shadow).
   const buildings = vt.layers.buildings;
   if (buildings && z >= 14) {
     const scale = TILE_SIZE / buildings.extent;
@@ -877,7 +891,7 @@ export function rasterizeVectorTile(
     }
   }
 
-  // 8. Town and village names only (city, town, village).
+  // 9. Town and village names only (city, town, village).
   const places = extractPlaces(vt.layers.places, z, tileX, tileY);
   return { data: buf, places, maxRoadTier: appliedMaxTier, roadTexels, landTexels };
 }

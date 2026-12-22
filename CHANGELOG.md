@@ -9,8 +9,9 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 - Detailed map tiles (optional): place `world.pmtiles`, `detail.pmtiles`, and
   `terrain.pmtiles` in `DATA_DIR/maps` to zoom smoothly from the pixel planet
   down to towns, roads, rivers, terrain relief and houses, with town labels and
-  OpenStreetMap / Mapterhorn credits.
+  OpenStreetMap / Mapterhorn credits. Country borders stay visible when zoomed in.
 - Result screen: the globe frames the real place and every guess, near or far.
+- Library import: a place set by hand for one photo now wins over the camera's GPS.
 - Library import: an event can set its real `year`, used when its items have no date
   or a date in another year.
 
