@@ -98,6 +98,7 @@ function placeSearch(onPick) {
 
 function eventCard(ev, progress, photoNotes) {
   let picked = null;
+  let answered = false; // the AI replaces the old folder-name guess
   const where = el('div', { className: 'info' });
   const search = placeSearch((p) => { picked = p; describe(); });
   const noteBox = el('textarea', { rows: 2, value: ev.note ?? '', placeholder: 'What you remember: who, what, roughly where' });
@@ -116,7 +117,8 @@ function eventCard(ev, progress, photoNotes) {
     else if (ev.gameEligible === false && done) where.textContent = '✓ Left out of the game';
     else if (done) where.textContent = '✓ Unknown place';
     else where.textContent = guess ? `Suggestion, not used: ${label(guess)}` : 'No suggestion';
-    useSuggestion.hidden = done || !guess;
+    useSuggestion.hidden = done || !guess || answered;
+    where.hidden = answered && !done && !picked;
     section.classList.toggle('done', done);
   };
   async function send(action, place) {
@@ -216,6 +218,8 @@ function eventCard(ev, progress, photoNotes) {
   section.showSuggestion = (s) => {
     ai.hidden = !s || ev.confirmed !== undefined;
     if (!s) return;
+    answered = true;
+    describe();
     ai.replaceChildren(
       el('div', { textContent: s.place ? `AI (${s.confidence} confidence): ${label(s.place)}` : 'AI: not sure where this is' }),
       el('div', { className: 'muted', textContent: s.findings }),
