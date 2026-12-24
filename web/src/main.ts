@@ -511,8 +511,9 @@ async function requireLogin() {
   gallery.close();
   placing.cancel();
   scene.setOffset(0, -scene.px.height * 0.1);
+  scene.forceIdle = scene.control.idleEnabled = true;
   await login.show(appTitle);
-  scene.setOffset(0, 0);
+  applyScreenMode(gameUi.screen);
   if (exploring) await store.refresh();
   void gameUi.refreshLobbySummary();
   void gameUi.resume();
