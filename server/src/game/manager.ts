@@ -407,6 +407,8 @@ export class GameManager {
 
     this.sendJoinedAndCatchup(room, player, ws, false);
     this.broadcastRoomState(room, ws);
+    // Everyone else left mid-game: move on now instead of waiting for them to expire.
+    if (waitingNextRound) this.checkProgression(room);
   }
 
   private findSoloRoomByToken(token: string): GameRoom | undefined {
