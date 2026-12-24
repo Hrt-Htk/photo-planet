@@ -160,6 +160,9 @@ export interface PlanetDrawOptions {
   detail?: DetailTileLayer | null;
   /** Frame timestamp (ms) for tile dissolve-in. */
   now?: number;
+  /** Whole art px the ground has moved: keeps the dither pattern on the ground. */
+  ditherX?: number;
+  ditherY?: number;
 }
 
 /** Software-rendered pixel planet: ray-cast every pixel of the disc. */
@@ -252,7 +255,7 @@ export class PlanetRenderer {
    * @param cloudLon cloud drift in degrees (null hides clouds)
    */
   draw(buf: Uint32Array, w: number, h: number, view: View, opts: PlanetDrawOptions): void {
-    const { cloudLon, reveal = 1, clearings = null, highContrastCoast = false, detail = null, now = 0 } = opts;
+    const { cloudLon, reveal = 1, clearings = null, highContrastCoast = false, detail = null, now = 0, ditherX = 0, ditherY = 0 } = opts;
     const { cx, cy, r } = view;
     const useDetail = Boolean(detail && detail.activeZoom > 0);
     const exact = useDetail || r >= 160;
@@ -297,7 +300,7 @@ export class PlanetRenderer {
     for (let y = y0; y <= y1; y++) {
       const ny = -(y + 0.5 - cy) * invR;
       const row = y * w;
-      const bayerRow = (y & 3) << 2;
+      const bayerRow = ((y + ditherY) & 3) << 2;
       let spanEnd = -1; // exclusive; x < spanEnd means "inside an interpolated span"
       let spanX = 0;
       let uA = 0;
@@ -311,7 +314,7 @@ export class PlanetRenderer {
       let haveB = false; // SB already holds the exact values at spanEnd
       let retryAt = x0; // after a failed span attempt, don't retry for SPAN pixels
       for (let x = x0; x <= x1; x++) {
-        const d = BAYER4[bayerRow | (x & 3)]!;
+        const d = BAYER4[bayerRow | ((x + ditherX) & 3)]!;
         let u: number;
         let v: number;
         let my = 0;
@@ -368,7 +371,7 @@ export class PlanetRenderer {
                           ok = false;
                           break;
                         }
-                        const db = BAYER4[bayerRow | ((x + k) & 3)]!;
+                        const db = BAYER4[bayerRow | ((x + k + ditherX) & 3)]!;
                         const rl = ln + RELIEF_BIAS[texel >> 5]! + (db - 0.5) * DITHER;
                         const lv = rl > T_LIT ? 2 : rl > T_SHADE ? 1 : 0;
                         buf[row + x + k] = DETAIL_FLAT[mat * 3 + lv]!;

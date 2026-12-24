@@ -3,7 +3,7 @@ import { motion } from './motion';
 import type { DetailTileLayer } from './planet/detail-tiles';
 import { loadBiomes, loadBorders } from './planet/earth';
 import { PlanetControl } from './planet/control';
-import { lonDelta, unproject, UnwrappedLon, type View } from './planet/geo';
+import { GroundSnap, lonDelta, unproject, UnwrappedLon, type View } from './planet/geo';
 import { PixelCanvas } from './render/pixels';
 import { PinLayer } from './render/pins';
 import { PlanetRenderer } from './render/planet';
@@ -28,6 +28,7 @@ export class Scene {
   readonly pins = new PinLayer();
   maxRadius: number;
   detailTiles: DetailTileLayer | null;
+  private ground = new GroundSnap();
   private stars = new Starfield();
   private starsW = 0;
   private starsH = 0;
@@ -188,7 +189,7 @@ export class Scene {
     this.drawnVersion = this.control.version;
 
     const t = now / 1000;
-    this.view = this.computeView();
+    this.view = this.ground.snap(this.computeView());
     const { buf, width: w, height: h } = this.px;
     this.detailTiles?.update(this.view, w, h, now);
     // Skip starfield work when the planet disc covers the entire viewport.
@@ -215,6 +216,8 @@ export class Scene {
         highContrastCoast: this.highContrastCoast,
         detail: this.detailTiles,
         now,
+        ditherX: this.ground.x,
+        ditherY: this.ground.y,
       });
     }
     if (reveal >= 1) this.pins.draw(buf, w, h, this.view, t, !reduced);
