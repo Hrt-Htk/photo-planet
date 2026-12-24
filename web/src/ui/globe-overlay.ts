@@ -82,6 +82,8 @@ export class GlobeOverlay {
   readonly layer: HTMLElement;
   private readonly pinLayer: HTMLElement;
   private readonly cityPool: HTMLSpanElement[];
+  /** Labels on screen now, by place: they keep their element and their priority. */
+  private shown = new Map<string, HTMLSpanElement>();
 
   constructor(parent: HTMLElement) {
     this.arcSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -96,7 +98,7 @@ export class GlobeOverlay {
     this.pinLayer.className = 'pin-layer-dom';
     this.layer.append(this.pinLayer);
 
-    this.cityPool = Array.from({ length: 12 }, () => {
+    this.cityPool = Array.from({ length: 20 }, () => {
       const el = document.createElement('span');
       el.className = 'city-label';
       el.hidden = true;
@@ -251,6 +253,7 @@ export class GlobeOverlay {
       for (const el of this.cityPool) {
         if (!el.hidden) el.hidden = true;
       }
+      this.shown.clear();
       return;
     }
 
@@ -269,9 +272,9 @@ export class GlobeOverlay {
 
     const detail = state.detail;
     const useTilePlaces = Boolean(detail && detail.activeZoom > 0 && detail.hasLoadedData);
-    const maxLabels = useTilePlaces ? (state.isPhone ? 6 : 12) : state.isPhone ? 5 : 9;
+    const maxLabels = useTilePlaces ? (state.isPhone ? 10 : 20) : state.isPhone ? 8 : 14;
 
-    type Candidate = { name: string; tier: 1 | 2 | 3; sx: number; sy: number; z: number; rank: number };
+    type Candidate = { id: string; name: string; tier: 1 | 2 | 3; sx: number; sy: number; z: number; rank: number };
     const candidates: Candidate[] = [];
 
     if (useTilePlaces) {
@@ -286,6 +289,7 @@ export class GlobeOverlay {
         const tier: 1 | 2 | 3 = p.kindDetail === 'city' ? 1 : p.kindDetail === 'town' ? 2 : 3;
         const tierWeight = tier === 1 ? 200_000_000 : tier === 2 ? 10_000_000 : 0;
         candidates.push({
+          id: p.id,
           name: p.name,
           tier,
           sx: pt.x * cssPx,
@@ -306,6 +310,7 @@ export class GlobeOverlay {
         const sy = p.y * cssPx;
         const distPenalty = tierLimit === 3 ? Math.hypot(sx - centerX, sy - centerY) * 0.08 : 0;
         candidates.push({
+          id: c.name,
           name: c.name,
           tier: c.tier,
           sx,
@@ -316,7 +321,9 @@ export class GlobeOverlay {
       }
     }
 
-    candidates.sort((a, b) => b.rank - a.rank);
+    const held = (c: Candidate) => (this.shown.has(c.id) ? 1 : 0);
+    candidates.sort((a, b) => (useTilePlaces ? a.tier - b.tier : 0) || held(b) - held(a) || b.rank - a.rank);
+    const next: Candidate[] = [];
 
     let count = 0;
     const panelRightEdge = viewW - 8 - (state.rightPanelWidth ? state.rightPanelWidth + 12 : 0);
@@ -325,7 +332,9 @@ export class GlobeOverlay {
       const { sx, sy } = cand;
       const bw = cand.name.length * (state.isPhone ? 6.8 : (useTilePlaces ? 7.6 : 7.5)) + 14;
       const bh = state.isPhone ? 20 : 22;
-      if (useTilePlaces) {
+      if (this.shown.has(cand.id)) {
+        if (sx + bw / 2 < 0 || sx - bw / 2 > panelRightEdge || sy < topBound - 12 || sy > bottomBound + 12) continue;
+      } else if (useTilePlaces) {
         if (sx - bw / 2 < 8 || sx + bw / 2 > panelRightEdge || sy < topBound || sy > bottomBound) continue;
       } else {
         if (sx < leftBound || sx > rightBound || sy < topBound || sy > bottomBound) continue;
@@ -339,7 +348,22 @@ export class GlobeOverlay {
       if (occupied.some((b) => overlaps(box, b))) continue;
       occupied.push(box);
 
-      const el = this.cityPool[count++]!;
+      count++;
+      next.push(cand);
+    }
+
+    const ids = new Set(next.map((c) => c.id));
+    for (const [id, el] of this.shown) {
+      if (ids.has(id)) continue;
+      el.hidden = true;
+      this.shown.delete(id);
+    }
+    const used = new Set(this.shown.values());
+    const free = this.cityPool.filter((el) => !used.has(el));
+    for (const cand of next) {
+      const { sx, sy } = cand;
+      const el = this.shown.get(cand.id) ?? free.pop()!;
+      this.shown.set(cand.id, el);
       const cls = `city-label tier${cand.tier}`;
       const leftStr = `${Math.round(sx)}px`;
       const topStr = `${Math.round(sy)}px`;
@@ -348,11 +372,6 @@ export class GlobeOverlay {
       if (el.style.left !== leftStr) el.style.left = leftStr;
       if (el.style.top !== topStr) el.style.top = topStr;
       if (el.textContent !== cand.name) el.textContent = cand.name;
-    }
-
-    for (let i = count; i < this.cityPool.length; i++) {
-      const el = this.cityPool[i]!;
-      if (!el.hidden) el.hidden = true;
     }
   }
 }

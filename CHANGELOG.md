@@ -6,6 +6,8 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 
 ## [Unreleased]
 
+- Map: dragging a zoomed-in map no longer makes its pixels shimmer, and place names
+  stay until they leave the screen.
 - Detailed map tiles (optional): place `world.pmtiles`, `detail.pmtiles`, and
   `terrain.pmtiles` in `DATA_DIR/maps` to zoom smoothly from the pixel planet
   down to towns, roads, rivers, terrain relief and houses, with town labels and
