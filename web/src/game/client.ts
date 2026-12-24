@@ -231,6 +231,11 @@ export class GameClient {
     this.onSocketLost();
   }
 
+  /** The page is being left: a browser may freeze it with the socket open, and the others would wait for us. */
+  sleep(): void {
+    this.drop();
+  }
+
   /** The page is visible again: check the socket now instead of waiting for the next beat. */
   wake(): void {
     if (!this.wanted) return;

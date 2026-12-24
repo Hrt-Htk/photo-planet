@@ -17,6 +17,8 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 - Library import: a place set by hand for one photo now wins over the camera's GPS.
 - Library import: an event can set its real `year`, used when its items have no date
   or a date in another year.
+- Game: a player who opens another page in the same tab no longer holds up the round, and
+  someone who joins after everyone else left plays at once.
 
 ## [1.1.0] - 2026-11-22
 

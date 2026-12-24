@@ -666,6 +666,24 @@ describe('game WebSocket and API integration', () => {
     expect(scores.scores.map((s) => s.playerName)).toEqual(['ReadOnlyPlayer']);
   });
 
+  it('lets someone who joins after everyone else left mid-game play the next round at once', async () => {
+    const { app: application, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 4);
+    const g1 = await connectWs(wsUrl);
+    g1.send({ type: 'join', room: 'multi', name: 'G1', color: PLAYER_COLORS[3] });
+    await g1.next('joined');
+    g1.send({ type: 'start_game', mode: 'time_only', rounds: 2, includeVideos: false });
+    await g1.next('round_start');
+    await g1.close();
+    await new Promise((r) => setTimeout(r, 30));
+    const gNew = await connectWs(wsUrl);
+    gNew.send({ type: 'join', room: 'multi', name: 'GNew', color: PLAYER_COLORS[4] });
+    expect((await gNew.next('round_start')).round).toBe(1);
+    expect((await gNew.next('round_start')).round).toBe(2);
+    gNew.send({ type: 'submit_guess', year: 2015 });
+    expect((await gNew.next('round_reveal')).results.map((r) => r.name)).toContain('GNew');
+  });
+
   it('prevents stuck rounds on leave-while-other-disconnected, reconnect-after-all-disconnect, and late-joiner-only', async () => {
     const { app: application, baseUrl, wsUrl } = await startServer();
     await seedSyntheticNasItems(application, 4);

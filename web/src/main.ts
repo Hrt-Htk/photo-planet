@@ -519,6 +519,7 @@ async function requireLogin() {
 }
 auth.onUnauthorized = () => void requireLogin();
 gameClient.onUnauthorized = () => void requireLogin();
+addEventListener('pagehide', () => gameClient.sleep());
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) gameClient.wake();
 });

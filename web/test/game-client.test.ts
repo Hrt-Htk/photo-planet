@@ -65,6 +65,18 @@ afterEach(() => {
 });
 
 describe('game client', () => {
+  it('closes the socket when the page is left, and rejoins when it comes back', async () => {
+    const client = await joinedClient();
+    const first = socket();
+
+    client.sleep();
+    expect(first.readyState).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(socket()).not.toBe(first);
+    expect(socket().sent.at(-1)).toMatchObject({ type: 'join', playerToken: 'tok' });
+  });
+
   it('forgets an expired player token and goes back to watching', async () => {
     const client = await joinedClient();
     const lost = vi.fn();
