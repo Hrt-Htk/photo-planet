@@ -6,6 +6,7 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 
 ## [Unreleased]
 
+- The globe now turns on the login screen, as on the welcome screen.
 - Map: dragging a zoomed-in map no longer makes its pixels shimmer, and place names
   stay until they leave the screen.
 - Detailed map tiles (optional): place `world.pmtiles`, `detail.pmtiles`, and
