@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UnwrappedLon, angleBetween, clusterItems, enclosingCircle, fastAtan2, lonDelta, project, unproject, wrapLon, type View } from '../src/planet/geo';
+import { GroundSnap, UnwrappedLon, angleBetween, clusterItems, enclosingCircle, fastAtan2, lonDelta, project, unproject, wrapLon, type View } from '../src/planet/geo';
 import { BIOME, decodeRle, encodeRle } from '../src/planet/earth-format';
 
 const view: View = { lat: 30, lon: -20, cx: 100, cy: 80, r: 60 };
@@ -173,5 +173,32 @@ describe('enclosingCircle', () => {
   });
   it('has no size for a single point', () => {
     expect(enclosingCircle([{ lat: 48.86, lon: 2.35 }]).deg).toBeCloseTo(0);
+  });
+});
+
+describe('GroundSnap', () => {
+  it('moves the ground by whole art pixels and stays within half a pixel', () => {
+    const snap = new GroundSnap();
+    const base = { lat: 44, lon: 4, cx: 100, cy: 100, r: 5000 };
+    let prev = snap.snap(base);
+    for (let i = 1; i <= 40; i++) {
+      const want = { ...base, lat: 44 + i * 0.004, lon: 4 - i * 0.007 };
+      const got = snap.snap(want);
+      const before = project(prev, got.lat, got.lon);
+      for (const d of [before.x - 100, before.y - 100]) expect(Math.abs(d - Math.round(d))).toBeLessThan(0.02);
+      const off = project(got, want.lat, want.lon);
+      expect(Math.hypot(off.x - 100, off.y - 100)).toBeLessThan(0.75);
+      prev = got;
+    }
+  });
+
+  it('leaves the view alone when the whole globe is visible or while zooming', () => {
+    const snap = new GroundSnap();
+    const v = { lat: 10.0001, lon: 20.0001, cx: 0, cy: 0, r: 150 };
+    expect(snap.snap(v)).toBe(v);
+    const a = { ...v, r: 900 };
+    expect(snap.snap(a)).toBe(a);
+    const b = { ...v, lon: 20.01, r: 901 };
+    expect(snap.snap(b)).toBe(b);
   });
 });

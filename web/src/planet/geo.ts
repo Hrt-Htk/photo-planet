@@ -137,6 +137,38 @@ export class UnwrappedLon {
   }
 }
 
+const SNAP_MIN_RADIUS = 400; // art px: below this the whole globe is in view and turns smoothly
+
+/**
+ * Zoomed in, moves the view by whole art pixels only, so the map slides
+ * instead of shimmering. `x`, `y`: total ground movement, to keep dithering on the ground.
+ */
+export class GroundSnap {
+  x = 0;
+  y = 0;
+  private r = 0;
+  private lat = 0;
+  private lon = 0;
+
+  snap(v: View): View {
+    if (v.r < SNAP_MIN_RADIUS || v.r !== this.r) {
+      this.r = v.r;
+      this.lat = v.lat;
+      this.lon = v.lon;
+      return v;
+    }
+    const step = 1 / (v.r * DEG);
+    const ny = Math.round((v.lat - this.lat) / step);
+    this.lat += ny * step;
+    const lonStep = step / Math.max(0.1, Math.cos(this.lat * DEG));
+    const nx = Math.round(lonDelta(this.lon, v.lon) / lonStep);
+    this.lon = wrapLon(this.lon + nx * lonStep);
+    this.x += nx;
+    this.y -= ny;
+    return { ...v, lat: this.lat, lon: this.lon };
+  }
+}
+
 export interface Located {
   lat: number;
   lon: number;
