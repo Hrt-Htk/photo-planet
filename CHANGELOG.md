@@ -6,6 +6,8 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 
 ## [Unreleased]
 
+- Game: a countdown for each round (none, 30, 60 or 90 seconds, chosen in the lobby; 60 by
+  default in multiplayer). At zero, the pin and year on screen are sent as they are.
 - The globe now turns on the login screen, as on the welcome screen.
 - Map: dragging a zoomed-in map no longer makes its pixels shimmer, and place names
   stay until they leave the screen.

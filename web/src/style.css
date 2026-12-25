@@ -1145,6 +1145,9 @@ html.reduce-motion .viewer-stage.loading::before {
 .seg-row.three {
   grid-template-columns: 1fr 1fr 1fr;
 }
+.seg-row.four {
+  grid-template-columns: 1.6fr 1fr 1fr 1fr;
+}
 .seg-btn {
   padding: 8px 6px;
   font-size: 12px;
@@ -1250,6 +1253,15 @@ html.reduce-motion .viewer-stage.loading::before {
   justify-content: space-between;
   font-size: 12px;
   color: var(--c-starMid);
+}
+.round-timer {
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 1;
+  color: var(--c-starBright);
+}
+.round-timer.low {
+  color: var(--c-pin);
 }
 .mode-pill {
   padding: 2px 6px;

@@ -60,7 +60,7 @@ export class GameUI {
   private lobbyMode: 'solo' | 'multi' = 'multi';
   private playerName = '';
   private playerColor: string = PLAYER_COLORS[0];
-  private soloSettings = { mode: 'geo_time' as GameMode, rounds: 5, includeVideos: true };
+  private soloSettings = { mode: 'geo_time' as GameMode, rounds: 5, includeVideos: true, roundSeconds: 0 };
   private lobbySummary: LobbySummary | null = null;
 
   // Per-round local guessing state
@@ -72,6 +72,8 @@ export class GameUI {
   private confirmTimer: number | undefined;
   private continueTargetId: string | null = null;
   private phonePhotoOpen = true;
+  private readonly timerEl = h('strong.round-timer', { role: 'timer', hidden: true });
+  private timeUpSentFor: string | null = null;
   private muted = true;
 
   // Reveal / Leaderboard / Lightbox state
@@ -167,6 +169,7 @@ export class GameUI {
       this.setScreen('lobby');
       this.toast.show('Session expirée : rejoignez à nouveau', undefined, 3500);
     };
+    window.setInterval(() => this.tickTimer(), 200);
     motion.onChange(() => this.syncHeader());
     addEventListener('resize', () => {
       if (this.screen !== 'explorer' && this.screen !== 'welcome') this.render();
@@ -444,6 +447,27 @@ export class GameUI {
       if (this.screen === 'leaderboard') this.render();
     } catch {
       this.historyScores = [];
+    }
+  }
+
+  /** Update the countdown; at zero, send the answer as it stands (the server closes the round just after). */
+  private tickTimer(): void {
+    const { roundStart: rs, roundEndsAt } = this.client.snap;
+    this.timerEl.hidden = roundEndsAt === null;
+    if (this.screen !== 'guess' || !rs || roundEndsAt === null) return;
+    const left = Math.max(0, Math.ceil((roundEndsAt - Date.now()) / 1000));
+    const text = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    if (this.timerEl.textContent !== text) this.timerEl.textContent = text;
+    this.timerEl.classList.toggle('low', left <= 10);
+
+    const me = this.getMe();
+    if (left > 0 || !me || me.submitted || me.waitingNextRound || me.excluded) return;
+    if (this.timeUpSentFor === rs.mediaUrl) return;
+    const geo = rs.mode === 'geo_time';
+    if (geo && (this.guessLat === null || this.guessLon === null)) return;
+    if (this.client.submitGuess(geo ? this.guessLat : null, geo ? this.guessLon : null, this.guessYear)) {
+      this.timeUpSentFor = rs.mediaUrl;
+      this.toast.show('Temps écoulé : réponse envoyée', undefined, 2000);
     }
   }
 
@@ -874,6 +898,15 @@ export class GameUI {
         this.client.updateSettings({ rounds });
       }
     };
+    const setSeconds = (roundSeconds: number) => {
+      if (!canEditSettings) return;
+      if (this.lobbyMode === 'solo') {
+        this.soloSettings.roundSeconds = roundSeconds;
+        this.renderLobby();
+      } else {
+        this.client.updateSettings({ roundSeconds });
+      }
+    };
     const toggleVideos = () => {
       if (!canEditSettings) return;
       if (this.lobbyMode === 'solo') {
@@ -910,6 +943,17 @@ export class GameUI {
             'button.seg-btn' + (settings.rounds === r ? '.active' : ''),
             { type: 'button', 'data-rounds': String(r), disabled: !canEditSettings, onclick: () => setRounds(r) },
             `${r} manches`,
+          ),
+        ),
+      ),
+      h(
+        'div.seg-row.four',
+        { 'aria-label': 'Temps par manche' },
+        ...[0, 30, 60, 90].map((s) =>
+          h(
+            'button.seg-btn' + (settings.roundSeconds === s ? '.active' : ''),
+            { type: 'button', 'data-seconds': String(s), disabled: !canEditSettings, onclick: () => setSeconds(s) },
+            s === 0 ? 'Sans chrono' : `${s} s`,
           ),
         ),
       ),
@@ -1124,6 +1168,7 @@ export class GameUI {
   }
 
   private renderGuess(): void {
+    this.tickTimer();
     const snap = this.client.snap;
     const room = snap.roomState;
     const rs = snap.roundStart;
@@ -1269,6 +1314,7 @@ export class GameUI {
 
       this.guessHeadSlot.replaceChildren(
         h('span', {}, `Manche ${rs.round} / ${rs.totalRounds}`),
+        this.timerEl,
         h('span.mode-pill', {}, modeLabel),
       );
       if (this.guessMediaSlot.firstElementChild !== mediaBox) {
@@ -1339,7 +1385,7 @@ export class GameUI {
       const card = h(
         'div.phone-photo-card',
         {},
-        h('div.round-head', {}, h('span', {}, `Manche ${rs.round} / ${rs.totalRounds}`), h('span.mode-pill', {}, modeLabel)),
+        h('div.round-head', {}, h('span', {}, `Manche ${rs.round} / ${rs.totalRounds}`), this.timerEl, h('span.mode-pill', {}, modeLabel)),
         mediaBox,
         h(
           'button.px-btn.primary.block',
@@ -1423,7 +1469,7 @@ export class GameUI {
       'div.phone-dock',
       {},
       rs.mode === 'time_only' ? mediaBox : null,
-      h('div.dock-top', {}, h('span', { style: 'font-size:11px;color:var(--c-starMid)' }, dockStatus), dockRight),
+      h('div.dock-top', {}, h('span', { style: 'font-size:11px;color:var(--c-starMid)' }, dockStatus), this.timerEl, dockRight),
       continueControl,
       yearBox,
       h('div.dock-actions', {}, voteSkipLink, h('div', { style: 'flex:1' }, validateBtn)),

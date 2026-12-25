@@ -26,6 +26,8 @@ import {
 const DEFAULT_DISCONNECT_TTL_MS = 5 * 60_000;
 const DEFAULT_EMPTY_ROOM_TTL_MS = 5 * 60_000;
 const HEARTBEAT_MS = 20_000;
+/** Extra time after the countdown, for answers the clients send as it hits zero. */
+const ROUND_GRACE_MS = 1500;
 const MIN_YEAR = 1900;
 const MAX_YEAR = 2100;
 
@@ -65,6 +67,8 @@ interface GameRoom {
   lastGameOver: Extract<ServerMessage, { type: 'game_over' }> | null;
   scoresSaved: boolean;
   emptyTimer: NodeJS.Timeout | undefined;
+  roundTimer: NodeJS.Timeout | undefined;
+  roundEndsAt: number | null;
 }
 
 export interface ActiveRoundMedia {
@@ -108,7 +112,7 @@ export class GameManager {
       roomId,
       roomType,
       phase: 'lobby',
-      settings: { mode: 'geo_time', rounds: 5, includeVideos: true },
+      settings: { mode: 'geo_time', rounds: 5, includeVideos: true, roundSeconds: roomType === 'multi' ? 60 : 0 },
       hostId: null,
       players: [],
       usedMediaIds: new Set(),
@@ -123,6 +127,8 @@ export class GameManager {
       lastGameOver: null,
       scoresSaved: false,
       emptyTimer: undefined,
+      roundTimer: undefined,
+      roundEndsAt: null,
     };
   }
 
@@ -199,6 +205,7 @@ export class GameManager {
   private clearRoomTimers(room: GameRoom): void {
     clearTimeout(room.emptyTimer);
     room.emptyTimer = undefined;
+    this.stopRoundTimer(room);
     for (const p of room.players) {
       clearTimeout(p.disconnectTimer);
       p.disconnectTimer = undefined;
@@ -440,6 +447,7 @@ export class GameManager {
           mode: room.settings.mode,
           kind: media.kind,
           mediaUrl: `/api/game/media/${room.roundToken}`,
+          msLeft: this.msLeft(room),
         });
       }
     } else if (room.phase === 'reveal' && room.lastReveal) {
@@ -856,6 +864,7 @@ export class GameManager {
     const token = randomBytes(24).toString('base64url');
     this.activeTokens.set(token, { roomId: room.roomId, row: media });
     room.roundToken = token;
+    this.startRoundTimer(room);
 
     this.broadcastRoomState(room);
     this.broadcast(room, {
@@ -865,7 +874,28 @@ export class GameManager {
       mode: room.settings.mode,
       kind: media.kind,
       mediaUrl: `/api/game/media/${token}`,
+      msLeft: this.msLeft(room),
     });
+  }
+
+  private startRoundTimer(room: GameRoom): void {
+    this.stopRoundTimer(room);
+    const ms = room.settings.roundSeconds * 1000;
+    if (ms === 0) return;
+    room.roundEndsAt = Date.now() + ms;
+    room.roundTimer = setTimeout(() => {
+      if (room.phase === 'guessing') this.revealRound(room);
+    }, ms + ROUND_GRACE_MS).unref();
+  }
+
+  private stopRoundTimer(room: GameRoom): void {
+    clearTimeout(room.roundTimer);
+    room.roundTimer = undefined;
+    room.roundEndsAt = null;
+  }
+
+  private msLeft(room: GameRoom): number | null {
+    return room.roundEndsAt === null ? null : Math.max(0, room.roundEndsAt - Date.now());
   }
 
   private checkReveal(room: GameRoom): void {
@@ -887,6 +917,7 @@ export class GameManager {
     const media = room.deck[room.roundIndex];
     if (!media || !room.roundToken) return;
 
+    this.stopRoundTimer(room);
     room.phase = 'reveal';
     room.roundReady.clear();
     const actualYear = parseTakenYear(media.taken_at)!;
@@ -1066,6 +1097,7 @@ export class GameManager {
   }
 
   private invalidateRoundToken(room: GameRoom): void {
+    this.stopRoundTimer(room);
     if (room.roundToken) {
       this.activeTokens.delete(room.roundToken);
       room.roundToken = null;
@@ -1090,7 +1122,19 @@ export class GameManager {
       if (typeof msg.includeVideos !== 'boolean') return null;
       includeVideos = msg.includeVideos;
     }
-    return { mode, rounds, includeVideos };
+    let roundSeconds = base.roundSeconds;
+    if (msg.roundSeconds !== undefined) {
+      if (
+        typeof msg.roundSeconds !== 'number' ||
+        !Number.isInteger(msg.roundSeconds) ||
+        msg.roundSeconds < 0 ||
+        msg.roundSeconds > 600
+      ) {
+        return null;
+      }
+      roundSeconds = msg.roundSeconds;
+    }
+    return { mode, rounds, includeVideos, roundSeconds };
   }
 
   private getYearRange(): YearRange {
