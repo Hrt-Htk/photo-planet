@@ -666,6 +666,52 @@ describe('game WebSocket and API integration', () => {
     expect(scores.scores.map((s) => s.playerName)).toEqual(['ReadOnlyPlayer']);
   });
 
+  it('waits for a player whose connection drops in a round or on the result screen, but not for ever', async () => {
+    const { app: application, wsUrl } = await startServer({ gameAwayMs: 600 });
+    await seedSyntheticNasItems(application, 4);
+    const a = await connectWs(wsUrl);
+    a.send({ type: 'join', room: 'multi', name: 'A', color: PLAYER_COLORS[0] });
+    await a.next('joined');
+    const b = await connectWs(wsUrl);
+    b.send({ type: 'join', room: 'multi', name: 'B', color: PLAYER_COLORS[1] });
+    const jb = await b.next('joined');
+    const back = async () => {
+      const c = await connectWs(wsUrl);
+      c.send({ type: 'join', room: 'multi', playerToken: jb.playerToken });
+      await c.next('joined');
+      return c;
+    };
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const got = (type: string) => a.messages.some((m) => m.type === type);
+
+    a.send({ type: 'start_game', mode: 'time_only', rounds: 3, includeVideos: false });
+    await a.next('round_start');
+    await b.close();
+    a.send({ type: 'submit_guess', year: 2015 });
+    await pause(200);
+    expect(got('round_reveal')).toBe(false);
+    const state = a.messages.filter((m) => m.type === 'room_state').at(-1)!;
+    expect(state.players.find((p) => p.name === 'B')).toMatchObject({ connected: true, away: true });
+    const b2 = await back();
+    b2.send({ type: 'submit_guess', year: 2016 });
+    await a.next('round_reveal');
+
+    // Result screen: B looks elsewhere, A is ready -> still there when B returns.
+    await b2.close();
+    a.send({ type: 'ready' });
+    await pause(200);
+    expect(got('round_start')).toBe(false);
+    const b3 = await back();
+    expect((await b3.next('round_reveal')).round).toBe(1);
+    b3.send({ type: 'ready' });
+    expect((await a.next('round_start')).round).toBe(2);
+
+    // B never returns: the game goes on once the wait is over.
+    await b3.close();
+    a.send({ type: 'submit_guess', year: 2015 });
+    expect((await a.next('round_reveal')).round).toBe(2);
+  });
+
   it('ends a timed round without the players who did not answer, and tells a returning player the time left', async () => {
     const { app: application, wsUrl } = await startServer();
     await seedSyntheticNasItems(application, 4);

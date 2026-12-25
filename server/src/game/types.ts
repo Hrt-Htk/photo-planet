@@ -67,6 +67,8 @@ export interface PublicPlayer {
   color: string;
   isHost: boolean;
   connected: boolean;
+  /** Still counted as connected, but their connection dropped: the game waits a little. */
+  away: boolean;
   score: number;
   submitted: boolean;
   ready: boolean;

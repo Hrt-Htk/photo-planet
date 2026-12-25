@@ -1345,7 +1345,9 @@ export class GameUI {
                 ? 'Passé'
                 : p.submitted
                   ? 'Validé'
-                  : 'Réfléchit…';
+                  : p.away
+                    ? 'Absent'
+                    : 'Réfléchit…';
             const dotEl = canAct
               ? h('button.dot-sq.dot-action', {
                   type: 'button',
@@ -1537,6 +1539,7 @@ export class GameUI {
     };
 
     const readyStatusById = new Map(room.players.map((p) => [p.id, p.ready]));
+    const awayIds = new Set(room.players.filter((p) => p.away).map((p) => p.id));
     const scoreList = h(
       'div.score-list',
       {},
@@ -1546,7 +1549,7 @@ export class GameUI {
         const pill =
           r.guess === null
             ? h('span.ready-pill.wait', {}, 'Passé')
-            : h('span.ready-pill.' + (pReady ? 'ready' : 'wait'), {}, pReady ? 'Prêt' : '…');
+            : h('span.ready-pill.' + (pReady ? 'ready' : 'wait'), {}, pReady ? 'Prêt' : awayIds.has(r.playerId) ? 'Absent' : '…');
         return h(
           'div.score-row' + (idx === 0 ? '.best' : ''),
           {},

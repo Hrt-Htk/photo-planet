@@ -20,6 +20,8 @@ export interface Config {
   maxUploadMb: number;
   readOnlyMode: boolean;
   webDist: string;
+  /** How long a running game waits for a player whose connection dropped (they switched app, locked the phone). */
+  gameAwayMs: number;
   /** Set at image build time (the release tag), "dev" otherwise. */
   version: string;
 }
@@ -37,5 +39,6 @@ export const config: Config = {
   readOnlyMode: env.READ_ONLY_MODE?.trim().toLowerCase() === 'true',
   // Built frontend; served in production only (in dev, Vite serves it).
   webDist: path.resolve(env.WEB_DIST ?? fileURLToPath(new URL('../../web/dist', import.meta.url))),
+  gameAwayMs: 60_000,
   version: env.APP_VERSION || 'dev',
 };
