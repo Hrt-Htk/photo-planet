@@ -666,6 +666,42 @@ describe('game WebSocket and API integration', () => {
     expect(scores.scores.map((s) => s.playerName)).toEqual(['ReadOnlyPlayer']);
   });
 
+  it('ends a timed round without the players who did not answer, and tells a returning player the time left', async () => {
+    const { app: application, wsUrl } = await startServer();
+    await seedSyntheticNasItems(application, 4);
+    const a = await connectWs(wsUrl);
+    a.send({ type: 'join', room: 'multi', name: 'A', color: PLAYER_COLORS[0] });
+    await a.next('joined');
+    const b = await connectWs(wsUrl);
+    b.send({ type: 'join', room: 'multi', name: 'B', color: PLAYER_COLORS[1] });
+    const jb = await b.next('joined');
+    a.send({ type: 'start_game', mode: 'time_only', rounds: 1, includeVideos: false, roundSeconds: 1 });
+    expect((await a.next('round_start')).msLeft).toBeGreaterThan(900);
+    a.send({ type: 'submit_guess', year: 2015 });
+
+    await b.close();
+    const c = await connectWs(wsUrl);
+    c.send({ type: 'join', room: 'multi', name: 'C', color: PLAYER_COLORS[2] });
+    await c.next('joined');
+    // A answered and is alone: revealed at once. Next game: nobody answers.
+    expect((await a.next('round_reveal')).results.find((r) => r.name === 'B')?.guess).toBeNull();
+    a.send({ type: 'ready' });
+    await a.next('game_over');
+    a.send({ type: 'play_again' });
+    a.send({ type: 'start_game', mode: 'time_only', rounds: 1, includeVideos: false, roundSeconds: 1 });
+    await a.next('round_start');
+    await new Promise((r) => setTimeout(r, 300));
+    const bBack = await connectWs(wsUrl);
+    bBack.send({ type: 'join', room: 'multi', name: 'B', color: PLAYER_COLORS[3], playerToken: jb.playerToken });
+    const left = (await bBack.next('round_start')).msLeft!;
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeLessThan(800);
+    a.send({ type: 'submit_guess', year: 2015 });
+    const reveal = await a.next('round_reveal');
+    expect(reveal.results.find((r) => r.name === 'A')?.guess?.year).toBe(2015);
+    expect(reveal.results.find((r) => r.name === 'C')?.guess).toBeNull();
+  });
+
   it('lets someone who joins after everyone else left mid-game play the next round at once', async () => {
     const { app: application, wsUrl } = await startServer();
     await seedSyntheticNasItems(application, 4);

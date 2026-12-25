@@ -37,6 +37,8 @@ export interface GameClientSnapshot {
   /** Live state of the room the player is in, or the watched multi room in the lobby. */
   roomState: RoomStateMessage | null;
   roundStart: RoundStartMessage | null;
+  /** When the round's countdown ends (Date.now() clock of this device), or null without a limit. */
+  roundEndsAt: number | null;
   roundReveal: RoundRevealMessage | null;
   gameOver: GameOverMessage | null;
 }
@@ -128,6 +130,7 @@ export class GameClient {
     roomType: null,
     roomState: null,
     roundStart: null,
+    roundEndsAt: null,
     roundReveal: null,
     gameOver: null,
   };
@@ -299,6 +302,7 @@ export class GameClient {
       roomType: null,
       roomState: null,
       roundStart: null,
+      roundEndsAt: null,
       roundReveal: null,
       gameOver: null,
     };
@@ -333,7 +337,7 @@ export class GameClient {
     this.send({ type: 'join', room: 'solo', name, color });
   }
 
-  updateSettings(partial: Partial<{ mode: GameMode; rounds: number; includeVideos: boolean }>): void {
+  updateSettings(partial: Partial<GameSettings>): void {
     this.send({ type: 'update_settings', ...partial });
   }
 
@@ -379,6 +383,7 @@ export class GameClient {
       roomType: null,
       roomState: null,
       roundStart: null,
+      roundEndsAt: null,
       roundReveal: null,
       gameOver: null,
     };
@@ -427,6 +432,7 @@ export class GameClient {
         this.snap = {
           ...this.snap,
           roundStart: msg,
+          roundEndsAt: typeof msg.msLeft === 'number' ? Date.now() + msg.msLeft : null,
           roundReveal: null,
           gameOver: null,
         };

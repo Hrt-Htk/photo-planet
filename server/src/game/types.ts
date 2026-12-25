@@ -18,6 +18,8 @@ export interface GameSettings {
   mode: GameMode;
   rounds: number;
   includeVideos: boolean;
+  /** Seconds to answer each round; 0 = no limit. */
+  roundSeconds: number;
 }
 
 export interface PlayerGuess {
@@ -137,6 +139,8 @@ export type ServerMessage =
       mode: GameMode;
       kind: 'photo' | 'video';
       mediaUrl: string;
+      /** Time left to answer, or null without a limit. */
+      msLeft: number | null;
     }
   | {
       type: 'player_submitted';
