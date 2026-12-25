@@ -81,6 +81,7 @@ export interface GameManagerOptions {
   db: DB;
   places: () => Places;
   logger?: Pick<FastifyBaseLogger, 'warn' | 'error'>;
+  awayMs?: number;
   disconnectTtlMs?: number;
   emptyRoomTtlMs?: number;
 }
@@ -89,6 +90,7 @@ export class GameManager {
   private readonly db: DB;
   private readonly places: () => Places;
   private readonly logger?: Pick<FastifyBaseLogger, 'warn' | 'error'>;
+  private readonly awayMs: number;
   private readonly disconnectTtlMs: number;
   private readonly emptyRoomTtlMs: number;
 
@@ -102,6 +104,7 @@ export class GameManager {
     this.db = opts.db;
     this.places = opts.places;
     this.logger = opts.logger;
+    this.awayMs = opts.awayMs ?? 0;
     this.disconnectTtlMs = opts.disconnectTtlMs ?? DEFAULT_DISCONNECT_TTL_MS;
     this.emptyRoomTtlMs = opts.emptyRoomTtlMs ?? DEFAULT_EMPTY_ROOM_TTL_MS;
     this.multiRoom = this.createRoom('multi', 'multi');
@@ -748,8 +751,22 @@ export class GameManager {
     if (player.ws !== ws) return;
 
     player.ws = null;
-    player.connected = false;
     clearTimeout(player.disconnectTimer);
+    const playing =
+      (room.phase === 'guessing' || room.phase === 'reveal') &&
+      !player.waitingNextRound &&
+      !room.roundExcluded.has(player.id);
+    if (playing && this.awayMs > 0) {
+      player.disconnectTimer = setTimeout(() => this.markDisconnected(room, player), this.awayMs).unref();
+      this.broadcastRoomState(room);
+      return;
+    }
+    this.markDisconnected(room, player);
+  }
+
+  /** From here on the game goes on without them; their place is kept for a few minutes. */
+  private markDisconnected(room: GameRoom, player: PlayerSlot): void {
+    player.connected = false;
     player.disconnectTimer = setTimeout(() => {
       if (player.connected) return;
       const idx = room.players.indexOf(player);
@@ -1073,7 +1090,7 @@ export class GameManager {
       const p = room.players[i]!;
       clearTimeout(p.disconnectTimer);
       p.disconnectTimer = undefined;
-      if (!keepConnectedPlayers || !p.connected) {
+      if (!keepConnectedPlayers || !p.ws) {
         room.players.splice(i, 1);
       }
     }
@@ -1157,6 +1174,7 @@ export class GameManager {
       color: p.color,
       isHost: p.id === room.hostId,
       connected: p.connected,
+      away: p.connected && !p.ws,
       score: p.score,
       submitted: room.roundGuesses.has(p.id),
       ready: room.roundReady.has(p.id),

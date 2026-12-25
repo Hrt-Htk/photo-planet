@@ -9,7 +9,7 @@ export type TestApp = ReturnType<typeof buildApp> & { cleanup: () => Promise<voi
 /** A fresh app with its own temporary DATA_DIR. */
 export function testApp(overrides: Partial<Config> = {}): TestApp {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'photo-planet-test-'));
-  const app = buildApp({ dataDir, appPassword: undefined, webDist: path.join(dataDir, 'no-web'), ...overrides });
+  const app = buildApp({ dataDir, appPassword: undefined, gameAwayMs: 0, webDist: path.join(dataDir, 'no-web'), ...overrides });
   return Object.assign(app, {
     cleanup: async () => {
       await app.close();

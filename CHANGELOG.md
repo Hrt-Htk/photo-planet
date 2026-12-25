@@ -6,6 +6,8 @@ container image `ghcr.io/joecrockett5/photo-planet:<version>`.
 
 ## [Unreleased]
 
+- Game: a running game waits up to a minute for a player who switched to another app or
+  locked their phone, instead of going on without them.
 - Game: a countdown for each round (none, 30, 60 or 90 seconds, chosen in the lobby; 60 by
   default in multiplayer). At zero, the pin and year on screen are sent as they are.
 - The globe now turns on the login screen, as on the welcome screen.

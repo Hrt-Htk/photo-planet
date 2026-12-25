@@ -97,7 +97,7 @@ async function resolveGameMediaFile(
 }
 
 export function registerGame(app: FastifyInstance, ctx: AppContext): GameManager {
-  const manager = new GameManager({ db: ctx.db, places: ctx.places, logger: app.log });
+  const manager = new GameManager({ db: ctx.db, places: ctx.places, logger: app.log, awayMs: ctx.config.gameAwayMs });
   app.addHook('onClose', async () => {
     manager.close();
   });
